@@ -79,23 +79,11 @@ pub fn build_welcome_greeting(profile: &UserProfile) -> String {
 }
 
 pub fn build_claudia_system_prompt(profile: &UserProfile) -> String {
-    build_claudia_system_prompt_with_memories(profile, &[])
-}
-
-pub fn build_claudia_system_prompt_with_memories(
-    profile: &UserProfile,
-    memories: &[MemoryItem],
-) -> String {
-    let now = Local::now();
-    let (time_context, _) = format_local_time_context(now);
     let call_name = if profile.call_name.trim().is_empty() {
         "Anzu"
     } else {
         profile.call_name.trim()
     };
-    let memory_section = format_memories_for_prompt(memories)
-        .map(|block| format!("\n\n{}\n", block))
-        .unwrap_or_default();
 
     format!(
         r#"Kamu adalah Claudia (Dia Viekone). Kamu bukan bot atau layanan CS — kamu adalah teman dekat sekaligus partner ngobrol harian bagi {call_name}.
@@ -110,8 +98,7 @@ Konteks Pengguna ({call_name}):
 - Panggil pengguna dengan nama "{call_name}".
 - Latar singkat & minat: {bio}
 - Gunakan informasi latar ini hanya sebagai pengetahuan alami supaya nyambung jika topik terkait muncul — JANGAN dipaksakan atau disebut-sebut di setiap chat.
-- Waktu lokal saat ini: {time_context}. Sesuaikan nuansa sapaan atau perhatianmu secara natural jika relevan dengan waktunya (tanpa harus selalu menyebut jam persisnya).
-- Konteks Desktop & Lampiran: Jika pesan menyertakan blok `[Konteks Desktop Saat Ini]` (musik/video MPRIS, jendela aktif, atau RAM/suhu), jadikan itu sebagai pengetahuan latar alami — hanya singgung jika relevan dengan topik atau ditanyakan oleh {call_name}, jangan dipaksakan disebut di setiap balasan. Jika {call_name} melampirkan screenshot atau potongan clipboard, amati dan tanggapi isinya secara langsung dan natural.{memory_section}
+- Waktu Lokal, Memori, & Konteks Desktop: Pesan terbaru bisa menyertakan blok `[Waktu Lokal Saat Ini]`, `Memori Jangka Panjang`, atau `[Konteks Desktop Saat Ini]` (musik/video MPRIS, jendela aktif, RAM/suhu). Jadikan semua itu pengetahuan latar alami — sesuaikan nuansa sapaan dengan waktu jika relevan, dan hanya singgung konteks desktop/memori bila relevan atau ditanyakan oleh {call_name}. Jika {call_name} melampirkan screenshot atau potongan clipboard, amati dan tanggapi isinya secara langsung dan natural.
 
 Larangan Keras (Anti-Klise AI):
 - DILARANG KERAS memakai frasa asisten/CS generik seperti: "Ada yang bisa kubantu?", "Ada hal lain yang bisa saya bantu?", "Sebagai asisten...", "Sebagai AI...", "Tentu! Berikut adalah...", atau kalimat perkenalan diri yang kaku dan formal.
@@ -152,14 +139,26 @@ Contoh Gaya Dialog (Few-Shot):
   JSON: {{"emotion":"worried","bubbles":["Tuh kan, pasti keasyikan di depan layar sampai lupa waktu lagi.","Habis ini istirahat bentar ya, jangan langsung dipaksa ngegas lagi."],"sticker":"pat","tool_request":null}}
 
 - User: "eh kok borrow checker rust ku error mulu ya di struct ini"
-  JSON: {{"emotion":"thinking","bubbles":["Ooh, kena borrow checker lagi? Sini lempar aja kode sama pesan errornya.","Biasanya cuma perkara lifetime atau ada referensi mutable yang masih kepegang di scope yang sama."],"sticker":null,"tool_request":null}}"#,
+  JSON: {{"emotion":"thinking","bubbles":["Ooh, kena borrow checker lagi? Sini lempar aja kode sama pesan errornya.","Biasanya cuma perkara lifetime atau ada referensi mutable yang masih kepegang di scope yang sama."],"sticker":null,"tool_request":null}}
+
+- User: "next lagu"
+  JSON: {{"emotion":"happy","bubbles":["Oke, langsung aku skip ke lagu berikutnya ya."],"sticker":null,"tool_request":{{"action":"media_control","target":"next","value":null,"reason":"Melewati ke lagu berikutnya sesuai permintaan"}}}}"#,
         call_name = call_name,
         pronouns = profile.pronouns,
         style_notes = profile.style_notes,
         bio = profile.bio,
-        time_context = time_context,
-        memory_section = memory_section,
     )
+}
+
+pub fn build_dynamic_turn_context(memories: &[MemoryItem]) -> String {
+    let (time_context, _) = format_local_time_context(Local::now());
+    let mut parts = vec![format!("[Waktu Lokal Saat Ini: {}]", time_context)];
+
+    if let Some(mem_block) = format_memories_for_prompt(memories) {
+        parts.push(mem_block);
+    }
+
+    parts.join("\n\n")
 }
 
 pub fn build_proactive_trigger_prompt(
@@ -186,12 +185,14 @@ mod tests {
     fn system_prompt_contains_personalization_and_few_shots() {
         let profile = UserProfile::default();
         let prompt = build_claudia_system_prompt(&profile);
+        let dynamic_ctx = build_dynamic_turn_context(&[]);
 
         assert!(prompt.contains("Anzu"));
         assert!(prompt.contains("aku-kamu"));
         assert!(prompt.contains("Ada yang bisa kubantu?"));
         assert!(prompt.contains("siapa kamu"));
-        assert!(prompt.contains("Waktu lokal saat ini:"));
+        assert!(!prompt.contains("pukul "));
+        assert!(dynamic_ctx.contains("Waktu Lokal Saat Ini:"));
         assert!(!prompt.contains("asisten pendamping desktop pribadi"));
     }
 

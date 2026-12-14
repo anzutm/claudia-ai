@@ -1,4 +1,5 @@
 pub mod gemini;
+pub mod ollama_manager;
 pub mod openai_compat;
 pub mod persona;
 
@@ -170,8 +171,8 @@ pub fn build_active_provider(config: &AppConfig) -> Result<Box<dyn LlmProvider>,
 #[derive(Debug, Deserialize)]
 struct RawToolRequest {
     action: Option<String>,
-    target: Option<String>,
-    value: Option<String>,
+    target: Option<serde_json::Value>,
+    value: Option<serde_json::Value>,
     reason: Option<String>,
 }
 
@@ -195,6 +196,23 @@ fn normalize_sticker(raw: Option<String>) -> Option<String> {
     }
 }
 
+fn json_value_to_opt_string(val: Option<serde_json::Value>) -> Option<String> {
+    match val? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        other => Some(other.to_string()),
+    }
+}
+
 fn normalize_tool_request(raw: Option<serde_json::Value>) -> Option<ToolRequest> {
     let val = raw?;
     if val.is_null() {
@@ -213,15 +231,8 @@ fn normalize_tool_request(raw: Option<serde_json::Value>) -> Option<ToolRequest>
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "Permintaan aksi lokal".to_string());
 
-    let target = parsed
-        .target
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
-
-    let value = parsed
-        .value
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
+    let target = json_value_to_opt_string(parsed.target);
+    let value = json_value_to_opt_string(parsed.value);
 
     Some(ToolRequest {
         action,
@@ -290,19 +301,28 @@ fn normalize_parsed_reply(parsed: RawClaudiaReply, fallback_raw: &str) -> Claudi
     }
 }
 
-pub fn parse_claudia_reply(raw: &str) -> ClaudiaReply {
+pub fn try_parse_claudia_reply(raw: &str) -> Option<ClaudiaReply> {
     let cleaned = strip_markdown_fence(raw);
 
     if let Ok(parsed) = serde_json::from_str::<RawClaudiaReply>(&cleaned) {
-        return normalize_parsed_reply(parsed, &cleaned);
+        return Some(normalize_parsed_reply(parsed, &cleaned));
     }
 
     if let Some(slice) = extract_json_object(&cleaned) {
         if let Ok(parsed) = serde_json::from_str::<RawClaudiaReply>(slice) {
-            return normalize_parsed_reply(parsed, &cleaned);
+            return Some(normalize_parsed_reply(parsed, &cleaned));
         }
     }
 
+    None
+}
+
+pub fn parse_claudia_reply(raw: &str) -> ClaudiaReply {
+    if let Some(reply) = try_parse_claudia_reply(raw) {
+        return reply;
+    }
+
+    let cleaned = strip_markdown_fence(raw);
     let fallback_text = if cleaned.is_empty() {
         raw.trim().to_string()
     } else {
@@ -385,6 +405,30 @@ mod tests {
                 target: Some("next".to_string()),
                 value: None,
                 reason: "Lanjut ke lagu berikutnya sesuai permintaan".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_tool_request_with_numeric_value() {
+        let input = r#"{
+            "emotion":"happy",
+            "bubbles":["Skip 2 lagu ya."],
+            "tool_request":{
+                "action":"media_control",
+                "target":"next",
+                "value":2,
+                "reason":"Skip 2 tracks"
+            }
+        }"#;
+        let parsed = parse_claudia_reply(input);
+        assert_eq!(
+            parsed.tool_request,
+            Some(ToolRequest {
+                action: "media_control".to_string(),
+                target: Some("next".to_string()),
+                value: Some("2".to_string()),
+                reason: "Skip 2 tracks".to_string(),
             })
         );
     }

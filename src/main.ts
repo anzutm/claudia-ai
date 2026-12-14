@@ -21,6 +21,7 @@ import {
   getFocusState,
   getProviderSettings,
   hideWindow,
+  listLocalOllamaModels,
   listMemories,
   loadChatHistory,
   readClipboardText,
@@ -359,6 +360,7 @@ async function bootstrap(): Promise<void> {
 
   providerModalController = createProviderModal({
     onSave: (payload) => updateProviderSettings(payload),
+    onListOllamaModels: () => listLocalOllamaModels(),
     onOpenGeminiKey: () => apiKeyModalController.open(currentKeyStatus),
     onUpdated: (settings) => {
       currentProviderSettings = settings;

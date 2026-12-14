@@ -12,7 +12,10 @@ use crate::db::queries::{
     list_all_memories, load_recent_messages, MessageRecord,
 };
 use crate::db::DbState;
-use crate::llm::persona::{build_claudia_system_prompt_with_memories, build_welcome_greeting};
+use crate::llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
+use crate::llm::persona::{
+    build_claudia_system_prompt, build_dynamic_turn_context, build_welcome_greeting,
+};
 use crate::llm::{
     build_active_provider, LlmImageAttachment, LlmMessage, LlmRequest, MessageRole,
 };
@@ -103,6 +106,7 @@ pub async fn send_message(
     db: State<'_, DbState>,
     action_store: State<'_, PendingActionStore>,
     extraction_state: State<'_, MemoryExtractionState>,
+    ollama_manager: State<'_, OllamaProcessManager>,
     app: AppHandle,
 ) -> Result<SendMessagePayload, String> {
     let trimmed = content.trim();
@@ -117,9 +121,21 @@ pub async fn send_message(
     }
 
     let cfg = config_state.snapshot()?;
+    let is_local_ollama = cfg.llm.provider.trim() == "openai_compat"
+        && is_local_ollama_url(&cfg.openai_compat.base_url);
+    if is_local_ollama {
+        ollama_manager
+            .ensure_running(&cfg.openai_compat.base_url)
+            .await?;
+    }
     let provider = build_active_provider(&cfg).map_err(|err| err.to_user_message())?;
 
     let llm_config = cfg.llm.clone();
+    let effective_history_limit = if is_local_ollama {
+        llm_config.max_history_messages.min(12)
+    } else {
+        llm_config.max_history_messages
+    };
     let context_cfg = cfg.context.clone();
     let memory_cfg = cfg.memory.clone();
     let should_collect_ambient = include_ambient_context.unwrap_or(context_cfg.enabled);
@@ -158,7 +174,7 @@ pub async fn send_message(
             attachment_note.as_deref(),
         )?;
 
-        let history = load_recent_messages(&conn, &session.id, llm_config.max_history_messages)?;
+        let history = load_recent_messages(&conn, &session.id, effective_history_limit)?;
         let mapped: Vec<LlmMessage> = history
             .into_iter()
             .map(|msg| LlmMessage {
@@ -189,7 +205,7 @@ pub async fn send_message(
             last_msg.content = "Coba lihat lampiran ini.".to_string();
         }
 
-        let mut extra_parts = Vec::new();
+        let mut extra_parts = vec![build_dynamic_turn_context(&injected_memories)];
         if let Some(ambient) = ambient_block {
             extra_parts.push(ambient);
         }
@@ -211,7 +227,7 @@ pub async fn send_message(
     let profile = load_or_create_profile();
 
     let request = LlmRequest {
-        system_prompt: build_claudia_system_prompt_with_memories(&profile, &injected_memories),
+        system_prompt: build_claudia_system_prompt(&profile),
         messages: llm_messages,
         temperature: llm_config.temperature,
     };
@@ -269,23 +285,31 @@ pub async fn send_message(
     let mut auto_executed_action = None;
 
     if let Some(req) = reply.tool_request.as_ref() {
-        if let Ok(validated) = validate_tool_request(req, &cfg.actions) {
-            if cfg.actions.is_always_allowed(validated.action_type()) {
-                let result = match execute_validated_action(validated, &app).await {
-                    Ok(message) => ActionExecutionResult {
-                        action_id: "auto".to_string(),
-                        status: "executed".to_string(),
-                        message,
-                    },
-                    Err(message) => ActionExecutionResult {
-                        action_id: "auto".to_string(),
-                        status: "failed".to_string(),
-                        message,
-                    },
-                };
-                auto_executed_action = Some(result);
-            } else {
-                pending_action = action_store.try_enqueue(req, &cfg.actions);
+        match validate_tool_request(req, &cfg.actions) {
+            Ok(validated) => {
+                if cfg.actions.is_always_allowed(validated.action_type()) {
+                    let result = match execute_validated_action(validated, &app).await {
+                        Ok(message) => ActionExecutionResult {
+                            action_id: "auto".to_string(),
+                            status: "executed".to_string(),
+                            message,
+                        },
+                        Err(message) => ActionExecutionResult {
+                            action_id: "auto".to_string(),
+                            status: "failed".to_string(),
+                            message,
+                        },
+                    };
+                    auto_executed_action = Some(result);
+                } else {
+                    pending_action = action_store.try_enqueue(req, &cfg.actions);
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[claudia][actions] rejected tool_request ({:?}): {}",
+                    req, err
+                );
             }
         }
     }

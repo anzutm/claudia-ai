@@ -3,6 +3,7 @@ use tauri::State;
 
 use crate::actions::validator::validate_http_url;
 use crate::config::ConfigState;
+use crate::llm::ollama_manager::{is_local_ollama_url, LocalOllamaModel, OllamaProcessManager};
 use crate::secrets::{
     clear_openai_api_key, get_api_key_status_info, get_openai_api_key_status_info,
     save_openai_api_key, ApiKeyStatus,
@@ -57,9 +58,17 @@ pub fn get_provider_settings(
 }
 
 #[tauri::command]
-pub fn update_provider_settings(
+pub async fn list_local_ollama_models(
+    ollama_manager: State<'_, OllamaProcessManager>,
+) -> Result<Vec<LocalOllamaModel>, String> {
+    ollama_manager.list_local_models().await
+}
+
+#[tauri::command]
+pub async fn update_provider_settings(
     payload: UpdateProviderRequest,
     config_state: State<'_, ConfigState>,
+    ollama_manager: State<'_, OllamaProcessManager>,
 ) -> Result<ProviderSettingsPayload, String> {
     let provider = payload.active_provider.trim().to_ascii_lowercase();
     if provider != "gemini" && provider != "openai_compat" {
@@ -100,6 +109,12 @@ pub fn update_provider_settings(
         }
         Ok(())
     })?;
+
+    if provider == "openai_compat" && is_local_ollama_url(&openai_base_url) {
+        ollama_manager.ensure_running(&openai_base_url).await?;
+    } else {
+        ollama_manager.stop().await;
+    }
 
     build_payload(&updated)
 }

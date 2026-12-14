@@ -241,9 +241,11 @@ pub fn validate_tool_request(
                 .trim()
                 .to_ascii_lowercase();
             let command = match raw_cmd.as_str() {
-                "play_pause" => MediaCommand::PlayPause,
-                "next" => MediaCommand::Next,
-                "previous" => MediaCommand::Previous,
+                "play_pause" | "play-pause" | "playpause" | "pause" | "play" => {
+                    MediaCommand::PlayPause
+                }
+                "next" | "next_track" | "skip" => MediaCommand::Next,
+                "previous" | "prev" | "previous_track" | "back" => MediaCommand::Previous,
                 _ => {
                     return Err(format!("Perintah media '{}' tidak diizinkan.", raw_cmd));
                 }

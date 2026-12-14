@@ -14,6 +14,7 @@ mod tray;
 use actions::PendingActionStore;
 use config::{load_or_create_config, ConfigState};
 use focus::FocusState;
+use llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
 use memory::extractor::MemoryExtractionState;
 use tauri::{Manager, WindowEvent};
 
@@ -34,11 +35,30 @@ pub fn run() {
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
 
             let start_hidden = loaded_config.window.start_hidden;
+            let startup_ollama_url = if loaded_config.llm.provider.trim() == "openai_compat"
+                && is_local_ollama_url(&loaded_config.openai_compat.base_url)
+            {
+                Some(loaded_config.openai_compat.base_url.clone())
+            } else {
+                None
+            };
+
             app.manage(ConfigState::new(loaded_config, config_path));
             app.manage(db_state);
             app.manage(FocusState::default());
             app.manage(PendingActionStore::default());
             app.manage(MemoryExtractionState::default());
+            app.manage(OllamaProcessManager::default());
+
+            if let Some(base_url) = startup_ollama_url {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let manager = app_handle.state::<OllamaProcessManager>();
+                    if let Err(err) = manager.ensure_running(&base_url).await {
+                        eprintln!("[claudia][ollama] startup auto-start failed: {}", err);
+                    }
+                });
+            }
 
             tray::setup_tray(app.handle())?;
             proactive::spawn_proactive_watcher(app.handle().clone());
@@ -84,8 +104,15 @@ pub fn run() {
             commands::memory::delete_memory,
             commands::memory::extract_memories_now,
             commands::provider::get_provider_settings,
+            commands::provider::list_local_ollama_models,
             commands::provider::update_provider_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let manager = app_handle.state::<OllamaProcessManager>();
+                manager.stop_blocking();
+            }
+        });
 }

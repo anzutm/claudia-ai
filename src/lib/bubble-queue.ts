@@ -8,8 +8,8 @@ export interface BubbleQueueCallbacks {
 }
 
 function computeDelayMs(text: string): number {
-  const estimate = 450 + text.length * 9;
-  return Math.min(900, Math.max(450, estimate));
+  const estimate = 180 + text.length * 4;
+  return Math.min(400, Math.max(220, estimate));
 }
 
 export class BubbleQueue {
@@ -43,8 +43,10 @@ export class BubbleQueue {
 
     for (let idx = 0; idx < messages.length; idx += 1) {
       const msg = messages[idx];
-      await this.waitMs(computeDelayMs(msg.content), token);
-      if (token !== this.runToken) return;
+      if (idx > 0) {
+        await this.waitMs(computeDelayMs(msg.content), token);
+        if (token !== this.runToken) return;
+      }
 
       this.callbacks.onAppendMessage(msg);
 

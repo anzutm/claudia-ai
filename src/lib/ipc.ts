@@ -174,6 +174,11 @@ export interface UpdateProviderRequest {
   clear_openai_key?: boolean;
 }
 
+export interface LocalOllamaModel {
+  name: string;
+  size_bytes: number | null;
+}
+
 export interface MprisContext {
   status: string;
   player: string;
@@ -358,6 +363,10 @@ export async function extractMemoriesNow(): Promise<number> {
 
 export async function getProviderSettings(): Promise<ProviderSettingsPayload> {
   return invoke<ProviderSettingsPayload>("get_provider_settings");
+}
+
+export async function listLocalOllamaModels(): Promise<LocalOllamaModel[]> {
+  return invoke<LocalOllamaModel[]>("list_local_ollama_models");
 }
 
 export async function updateProviderSettings(
