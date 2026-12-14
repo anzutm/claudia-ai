@@ -1,0 +1,32 @@
+:root {
+  --window-opacity: 0.86;
+
+  /* Claudia (Dia Viekone) Dark Frosted Glass Palette */
+  --bg-glass: rgba(14, 18, 28, var(--window-opacity));
+  --bg-surface: rgba(24, 31, 46, 0.62);
+  --bg-surface-elevated: rgba(31, 40, 58, 0.72);
+  --bg-bubble-claudia: rgba(26, 34, 52, 0.78);
+  --bg-bubble-user: rgba(124, 196, 250, 0.16);
+
+  --border-subtle: rgba(238, 243, 251, 0.12);
+  --border-ice: rgba(124, 196, 250, 0.34);
+  --border-gold: rgba(232, 197, 110, 0.38);
+
+  --text-primary: #eef3fb;
+  --text-secondary: rgba(238, 243, 251, 0.72);
+  --text-muted: rgba(238, 243, 251, 0.48);
+
+  --accent-ice: #7cc4fa;
+  --accent-gold: #e8c56e;
+
+  --radius-window: 16px;
+  --radius-card: 12px;
+  --radius-bubble: 14px;
+  --radius-pill: 999px;
+
+  --font-sans: "Inter", "Noto Sans", system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, sans-serif;
+
+  --blur-glass: blur(18px) saturate(130%);
+  --transition-fast: 150ms ease;
+}

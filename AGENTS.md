@@ -1,0 +1,73 @@
+# AGENTS.md — Claudia Project Guidelines
+
+Dokumen ini adalah panduan kerja resmi untuk seluruh pengembangan proyek desktop Linux **Claudia** (`com.anzu.claudia`). Setiap kontributor dan agent wajib mematuhi aturan arsitektur, desain, keamanan, dan workflow di bawah ini.
+
+---
+
+## 1. Gambaran Proyek & Arsitektur
+
+- **Nama Aplikasi:** Claudia (`com.anzu.claudia`)
+- **Stack:** Tauri v2 + Rust (backend) + Vanilla TypeScript + Vite (frontend)
+- **Target Utama:** Linux Desktop (Wayland-first, tetap kompatibel dengan X11)
+- **Mode Pengembangan:** Dijalankan **live** selama pengembangan (`npm run dev:linux` / `tauri dev`). **Tidak ada packaging distro** (`.deb`, `.rpm`, AppImage, Flatpak, AUR) pada M0–M5.
+- **Prinsip Arsitektur:**
+  - **Rust backend tipis & modular:** Fokus pada integrasi OS (window, tray, config, SQLite, system context, IPC commands), dipisah per domain di `src-tauri/src/` (`config.rs`, `tray.rs`, `commands/`, dst.).
+  - **Frontend Vanilla TypeScript modular:** Tanpa framework berat; UI disusun dari modul komponen terpisah di `src/components/`, styling berbasis CSS tokens di `src/styles/`, dan wrapper IPC terpusat di `src/lib/ipc.ts`.
+  - **Kontrak IPC eksplisit:** Semua panggilan `invoke` frontend harus melewati `src/lib/ipc.ts` dengan tipe TypeScript yang sinkron dengan struct/command Rust (`serde`).
+
+---
+
+## 2. Roadmap Singkat (M0–M5)
+
+- **M0 — Foundation:** Overlay window frameless/transparent/always-on-top, System Tray & close-to-tray, config lokal (`~/.config/claudia/config.toml`), dan UI Shell dummy ala LINE.
+- **M1 — Chat Engine:** Mesin chat provider-agnostic (default Gemini API Free Tier), penyimpanan lokal SQLite, persona Claudia, dan UI multi-bubble ala LINE.
+- **M2 — Linux System Context & Multimodal:** Pembacaan konteks sistem Linux secara read-only (clipboard, RAM/suhu, MPRIS, active window) serta dukungan input multimodal screenshot.
+- **M3 — Proactive Companion:** Proactive watcher, mode fokus, dan eksekusi aksi lokal yang selalu mensyaratkan konfirmasi eksplisit dari pengguna.
+- **M4 — Memory & Expression:** Memori jangka panjang, stiker chibi/ekspresi dinamis, dan multi-provider switcher.
+- **M5 — Ecosystem & Companion:** Halaman settings & diagnostik, Android companion bridge (PWA via LAN/Tailscale), dan mode grup multi-karakter.
+
+---
+
+## 3. Aturan Desain UI (Tema Claudia / Dia Viekone)
+
+- **Gaya Visual:** *Dark frosted glass minimalist* — jendela mengambang yang bersih, tenang, elegan, dan tidak mengganggu alur kerja desktop.
+- **Palet Warna Inti:**
+  - Latar utama: gelap semi-transparan dengan efek kaca buram (`backdrop-filter: blur(...)`) dan border tipis bercahaya lembut.
+  - Teks utama: putih-perak (`#eef3fb`), dengan teks sekunder beropasitas lembut.
+  - Aksen primer: *ice-blue* (`#7cc4fa`) — indikator aktif, sorotan fokus, elemen interaktif utama.
+  - Aksen sekunder: *soft-gold* (`#e8c56e`) — detail karakter, badge ekspresi, aksen halus.
+- **Tipografi & Tata Letak:**
+  - Tipografi sans-serif sistem yang bersih, hierarki jelas, spasi lega namun tetap kompak untuk jendela overlay `420×640`.
+  - Komponen modular dan terisolasi per tanggung jawab (`header`, `sprite-stage`, `chat-feed`, `composer`).
+  - Wajib mendukung *graceful fallback* untuk aset visual (misalnya sprite karakter belum tersedia tidak boleh merusak tampilan atau menggagalkan build).
+- **Batasan Visual & Performa:**
+  - Dilarang menambahkan dekorasi UI generik berlebihan (gradient neon mencolok, shadow berat bertumpuk, dashboard clutter).
+  - Hindari animasi berat GPU (blur beranimasi, partikel, filter kompleks berulang) demi efisiensi baterai dan stabilitas WebKitGTK di Linux Wayland.
+
+---
+
+## 4. Aturan Keamanan & Kualitas Kode
+
+- **Rahasia & API Key:**
+  - **Dilarang keras** menaruh API key, token, atau kredensial apa pun secara hardcoded di dalam repositori (kode, config contoh, atau log).
+  - File konfigurasi lokal pengguna berada di `~/.config/claudia/config.toml` (di luar repo); kredensial sensitif di milestone berikutnya harus ditangani secara aman dan tidak pernah di-commit.
+- **Prinsip Least Privilege (Tauri v2):**
+  - Hanya deklarasikan permission yang benar-benar diperlukan pada `src-tauri/capabilities/*.json`.
+  - Tidak ada aksi sistem destruktif/write tanpa konfirmasi eksplisit pengguna (mulai M3).
+- **Standar Kode:**
+  - TypeScript wajib memenuhi `strict: true` tanpa `any` yang tidak perlu.
+  - Rust wajib bersih dari warning yang tidak beralasan, menghindari `.unwrap()` pada path runtime yang bisa gagal (gunakan `Result` dan error message yang jelas).
+- **Gerbang Verifikasi Wajib:** Setiap perubahan kode harus lulus seluruh pemeriksaan berikut sebelum dianggap selesai:
+  1. `npx tsc --noEmit`
+  2. `npm run build`
+  3. `cargo check` (dijalankan di `src-tauri/`)
+
+---
+
+## 5. Aturan Workflow & Scope Milestone
+
+- **Dokumen Rencana per Milestone:** Setiap milestone memiliki dokumen perencanaan tersendiri di `docs/m<n>-<nama>-plan.md` (contoh: `docs/m0-foundation-plan.md`).
+- **Disiplin Scope:**
+  - Eksekusi kode **hanya boleh** dilakukan setelah dokumen rencana milestone terkait selesai direview/disetujui.
+  - Setiap implementasi hanya boleh menyentuh item yang termasuk dalam scope milestone aktif. Jangan menambahkan fitur milestone berikutnya lebih awal (*no scope creep*).
+- **Verifikasi Sebelum Selesai:** Setiap milestone baru dianggap selesai jika semua item dalam daftar verifikasi pada dokumen rencananya telah dipenuhi dan dilaporkan dengan jelas.
