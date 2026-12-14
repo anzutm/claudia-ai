@@ -38,9 +38,10 @@ textarea:focus-visible {
   height: 100vh;
   display: flex;
   flex-direction: row;
-  background: var(--bg-main);
+  background: transparent;
   border: 1px solid var(--border-divider);
   border-radius: var(--radius-window);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   overflow: hidden;
 }
 
@@ -276,14 +277,46 @@ textarea:focus-visible {
   transition: width 200ms ease;
 }
 
-.sidebar-footer {
+.sidebar-footer-actions {
   margin-top: 20px;
-  padding-top: 12px;
-  font-size: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-divider);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sidebar-footer-btn {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.sidebar-footer-btn:hover {
+  background: var(--bg-card);
+  border-color: var(--border-divider);
+  color: var(--text-primary);
+}
+
+.sidebar-memory-btn {
+  flex: 0 0 auto;
+  text-align: center;
+  color: var(--accent);
 }
 
 /* Sidebar Backdrop (for < 900px) */
@@ -313,7 +346,7 @@ textarea:focus-visible {
   justify-content: space-between;
   gap: 12px;
   padding: 0 18px 0 24px;
-  background: var(--bg-main);
+  background: transparent;
   border-bottom: 1px solid var(--border-divider);
   cursor: grab;
 }
@@ -670,7 +703,7 @@ textarea:focus-visible {
   font-size: 13.5px;
   padding: 1px 6px;
   border-radius: 5px;
-  background: var(--bg-main);
+  background: var(--bg-code);
   border: 1px solid var(--border-divider);
   color: var(--accent);
 }
@@ -685,7 +718,7 @@ textarea:focus-visible {
   margin: 0;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--bg-main);
+  background: var(--bg-code);
   border: 1px solid var(--border-divider);
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -902,7 +935,7 @@ textarea:focus-visible {
 .composer-wrapper {
   flex-shrink: 0;
   padding: 8px 24px 20px;
-  background: var(--bg-main);
+  background: transparent;
 }
 
 .composer-inner {
@@ -1127,7 +1160,7 @@ textarea:focus-visible {
   gap: 12px;
   padding: 18px 20px;
   border-radius: var(--radius-card);
-  background: var(--bg-sidebar);
+  background: rgba(24, 24, 32, 0.92);
   border: 1px solid var(--border-input);
 }
 
@@ -1189,6 +1222,187 @@ textarea:focus-visible {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Chibi Sticker Bubble */
+.sticker-bubble {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  margin-top: 4px;
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  border: 1px solid var(--border-divider);
+}
+
+.sticker-media {
+  width: 92px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sticker-img,
+.sticker-svg {
+  width: 92px;
+  height: 92px;
+  object-fit: contain;
+  display: block;
+}
+
+.sticker-caption {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mood-text);
+}
+
+/* M4 Provider & Memory Modals */
+.modal-card-wide {
+  max-width: 480px;
+}
+
+.provider-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-divider);
+}
+
+.provider-tab {
+  flex: 1;
+  min-height: 36px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.provider-tab.is-active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.provider-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-chip {
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-input);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.preset-chip.is-selected {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.provider-key-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memory-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.memory-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory-select {
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-input);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.memory-list {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-empty {
+  margin: 12px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.memory-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-divider);
+}
+
+.memory-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory-cat-badge {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(169, 184, 255, 0.14);
+}
+
+.memory-importance {
+  font-size: 11px;
+  color: var(--mood-text);
+  margin-right: auto;
+}
+
+.memory-item-text {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-primary);
 }
 
 /* Collapsible Sidebar below 900px */

@@ -3,6 +3,8 @@ import type { AmbientContextPreview } from "../lib/ipc";
 export interface SidebarCallbacks {
   onRefreshContext: () => void;
   onToggleContext: (enabled: boolean) => void;
+  onOpenProvider: () => void;
+  onOpenMemory: () => void;
 }
 
 export interface SidebarController {
@@ -165,10 +167,31 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   sysCard.append(appRow, ramRow, ramTrack, tempRow);
   contextSec.append(contextHead, mediaCard, sysCard);
 
-  // Footer: Model name
+  // Footer: Model switcher button + Memory drawer button
   const footer = document.createElement("div");
-  footer.className = "sidebar-footer";
-  footer.textContent = "Model: —";
+  footer.className = "sidebar-footer-actions";
+
+  const modelBtn = document.createElement("button");
+  modelBtn.type = "button";
+  modelBtn.className = "sidebar-footer-btn";
+  modelBtn.textContent = "Model: —";
+  modelBtn.title = "Ganti provider atau model AI";
+  modelBtn.setAttribute("aria-label", "Ganti provider atau model AI");
+  modelBtn.addEventListener("click", () => {
+    callbacks.onOpenProvider();
+  });
+
+  const memoryBtn = document.createElement("button");
+  memoryBtn.type = "button";
+  memoryBtn.className = "sidebar-footer-btn sidebar-memory-btn";
+  memoryBtn.textContent = "Memori";
+  memoryBtn.title = "Kelola memori jangka panjang Claudia";
+  memoryBtn.setAttribute("aria-label", "Kelola memori jangka panjang Claudia");
+  memoryBtn.addEventListener("click", () => {
+    callbacks.onOpenMemory();
+  });
+
+  footer.append(modelBtn, memoryBtn);
 
   sidebar.append(profile, contextSec, footer);
 
@@ -202,11 +225,11 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
       moodBadge.textContent = `Mood: ${clean}`;
     },
     setModelName(model: string, tooltip?: string) {
-      footer.textContent = `Model: ${model}`;
+      modelBtn.textContent = `Model: ${model}`;
       if (tooltip) {
-        footer.title = tooltip;
+        modelBtn.title = `Ganti provider atau model AI (${tooltip})`;
       } else {
-        footer.removeAttribute("title");
+        modelBtn.title = "Ganti provider atau model AI";
       }
     },
     isContextEnabled: () => contextEnabled,

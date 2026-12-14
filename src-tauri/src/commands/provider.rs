@@ -1,0 +1,105 @@
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::actions::validator::validate_http_url;
+use crate::config::ConfigState;
+use crate::secrets::{
+    clear_openai_api_key, get_api_key_status_info, get_openai_api_key_status_info,
+    save_openai_api_key, ApiKeyStatus,
+};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderSettingsPayload {
+    pub active_provider: String,
+    pub gemini_model: String,
+    pub openai_base_url: String,
+    pub openai_model: String,
+    pub gemini_key_status: ApiKeyStatus,
+    pub openai_key_status: ApiKeyStatus,
+    pub active_model_display: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateProviderRequest {
+    pub active_provider: String,
+    pub gemini_model: String,
+    pub openai_base_url: String,
+    pub openai_model: String,
+    pub openai_api_key: Option<String>,
+    pub clear_openai_key: Option<bool>,
+}
+
+fn build_payload(cfg: &crate::config::AppConfig) -> Result<ProviderSettingsPayload, String> {
+    let active_provider = cfg.llm.provider.clone();
+    let active_model_display = if active_provider == "openai_compat" {
+        format!("ollama · {}", cfg.openai_compat.model)
+    } else {
+        cfg.llm.model.clone()
+    };
+
+    Ok(ProviderSettingsPayload {
+        active_provider,
+        gemini_model: cfg.llm.model.clone(),
+        openai_base_url: cfg.openai_compat.base_url.clone(),
+        openai_model: cfg.openai_compat.model.clone(),
+        gemini_key_status: get_api_key_status_info()?,
+        openai_key_status: get_openai_api_key_status_info()?,
+        active_model_display,
+    })
+}
+
+#[tauri::command]
+pub fn get_provider_settings(
+    config_state: State<'_, ConfigState>,
+) -> Result<ProviderSettingsPayload, String> {
+    let cfg = config_state.snapshot()?;
+    build_payload(&cfg)
+}
+
+#[tauri::command]
+pub fn update_provider_settings(
+    payload: UpdateProviderRequest,
+    config_state: State<'_, ConfigState>,
+) -> Result<ProviderSettingsPayload, String> {
+    let provider = payload.active_provider.trim().to_ascii_lowercase();
+    if provider != "gemini" && provider != "openai_compat" {
+        return Err(format!("Provider '{}' tidak dikenal.", provider));
+    }
+
+    let gemini_model = payload.gemini_model.trim().to_string();
+    if provider == "gemini" && gemini_model.is_empty() {
+        return Err("Nama model Gemini tidak boleh kosong.".to_string());
+    }
+
+    let openai_base_url = validate_http_url(&payload.openai_base_url)?;
+    let openai_model = payload.openai_model.trim().to_string();
+    if provider == "openai_compat" && openai_model.is_empty() {
+        return Err("Nama model OpenAI-compatible tidak boleh kosong.".to_string());
+    }
+
+    if payload.clear_openai_key.unwrap_or(false) {
+        let _ = clear_openai_api_key()?;
+    } else if let Some(raw_key) = payload.openai_api_key.as_deref() {
+        let trimmed = raw_key.trim();
+        if !trimmed.is_empty() {
+            let _ = save_openai_api_key(trimmed)?;
+        }
+    }
+
+    let updated = config_state.update_and_save(|cfg| {
+        cfg.llm.provider = provider.clone();
+        cfg.provider.active = provider.clone();
+
+        if !gemini_model.is_empty() {
+            cfg.llm.model = gemini_model.clone();
+            cfg.provider.model = gemini_model.clone();
+        }
+        cfg.openai_compat.base_url = openai_base_url.clone();
+        if !openai_model.is_empty() {
+            cfg.openai_compat.model = openai_model.clone();
+        }
+        Ok(())
+    })?;
+
+    build_payload(&updated)
+}

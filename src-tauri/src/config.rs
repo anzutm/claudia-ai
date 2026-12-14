@@ -172,6 +172,40 @@ impl ActionsConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    pub enabled: bool,
+    pub extract_every_n_user_messages: usize,
+    pub max_injected_memories: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            extract_every_n_user_messages: 6,
+            max_injected_memories: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenAiCompatConfig {
+    pub base_url: String,
+    pub model: String,
+}
+
+impl Default for OpenAiCompatConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://localhost:11434/v1".to_string(),
+            model: "qwen2.5:7b".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
@@ -182,6 +216,8 @@ pub struct AppConfig {
     pub context: ContextConfig,
     pub proactive: ProactiveConfig,
     pub actions: ActionsConfig,
+    pub memory: MemoryConfig,
+    pub openai_compat: OpenAiCompatConfig,
 }
 
 pub struct ConfigState {
@@ -204,29 +240,60 @@ impl ConfigState {
             .map_err(|_| "Config state lock poisoned".to_string())
     }
 
+    pub fn update_and_save<F>(&self, mutator: F) -> Result<AppConfig, String>
+    where
+        F: FnOnce(&mut AppConfig) -> Result<(), String>,
+    {
+        let mut guard = self
+            .config
+            .write()
+            .map_err(|_| "Config state lock poisoned".to_string())?;
+
+        let mut next = guard.clone();
+        mutator(&mut next)?;
+
+        let serialized = toml::to_string_pretty(&next)
+            .map_err(|err| format!("Failed to serialize config: {}", err))?;
+
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                format!(
+                    "Failed to create config directory '{}': {}",
+                    parent.display(),
+                    err
+                )
+            })?;
+        }
+
+        fs::write(&self.path, serialized).map_err(|err| {
+            format!(
+                "Failed to save config '{}': {}",
+                self.path.display(),
+                err
+            )
+        })?;
+
+        *guard = next.clone();
+        Ok(next)
+    }
+
     pub fn add_always_allowed_action(&self, action_type: &str) -> Result<(), String> {
         let normalized = action_type.trim().to_ascii_lowercase();
         if normalized.is_empty() {
             return Ok(());
         }
 
-        let mut guard = self
-            .config
-            .write()
-            .map_err(|_| "Config state lock poisoned".to_string())?;
-
-        if !guard.actions.is_always_allowed(&normalized) {
-            guard.actions.always_allowed_actions.push(normalized);
-            let serialized = toml::to_string_pretty(&*guard)
-                .map_err(|err| format!("Failed to serialize config: {}", err))?;
-            fs::write(&self.path, serialized).map_err(|err| {
-                format!(
-                    "Failed to save config '{}': {}",
-                    self.path.display(),
-                    err
-                )
-            })?;
+        let already_allowed = self.snapshot()?.actions.is_always_allowed(&normalized);
+        if already_allowed {
+            return Ok(());
         }
+
+        self.update_and_save(|cfg| {
+            if !cfg.actions.is_always_allowed(&normalized) {
+                cfg.actions.always_allowed_actions.push(normalized);
+            }
+            Ok(())
+        })?;
 
         Ok(())
     }
@@ -294,4 +361,51 @@ pub fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
 #[tauri::command]
 pub fn get_config_path(state: State<'_, ConfigState>) -> String {
     state.path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn updating_provider_preserves_other_config_sections() {
+        let temp_dir = std::env::temp_dir().join(format!("claudia-cfg-test-{}", Uuid::new_v4()));
+        let cfg_path = temp_dir.join("config.toml");
+
+        let mut initial = AppConfig::default();
+        initial.window.width = 1366;
+        initial.proactive.cpu_temp_threshold_c = 82.5;
+        initial.actions.always_allowed_actions = vec!["media_control".to_string()];
+        initial.memory.max_injected_memories = 12;
+
+        let state = ConfigState::new(initial, cfg_path.clone());
+        let updated = state
+            .update_and_save(|cfg| {
+                cfg.llm.provider = "openai_compat".to_string();
+                cfg.provider.active = "openai_compat".to_string();
+                cfg.openai_compat.base_url = "http://127.0.0.1:11434/v1".to_string();
+                cfg.openai_compat.model = "qwen2.5:14b".to_string();
+                Ok(())
+            })
+            .expect("should update and save config");
+
+        assert_eq!(updated.llm.provider, "openai_compat");
+        assert_eq!(updated.openai_compat.model, "qwen2.5:14b");
+        assert_eq!(updated.window.width, 1366);
+        assert!((updated.proactive.cpu_temp_threshold_c - 82.5).abs() < f32::EPSILON);
+        assert_eq!(
+            updated.actions.always_allowed_actions,
+            vec!["media_control".to_string()]
+        );
+        assert_eq!(updated.memory.max_injected_memories, 12);
+
+        let raw = fs::read_to_string(&cfg_path).expect("saved config file should exist");
+        let reparsed: AppConfig = toml::from_str(&raw).expect("reparsed config should be valid");
+        assert_eq!(reparsed.window.width, 1366);
+        assert_eq!(reparsed.openai_compat.model, "qwen2.5:14b");
+        assert_eq!(reparsed.memory.max_injected_memories, 12);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }

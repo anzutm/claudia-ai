@@ -5,6 +5,7 @@ import type {
   ReplyPreview,
 } from "../lib/ipc";
 import { renderSafeMessageContent } from "../lib/safe-render";
+import { buildStickerElement } from "../lib/stickers";
 
 export interface ErrorBannerOptions {
   canRetry: boolean;
@@ -265,6 +266,14 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
     const bubblesContainer = targetGroup.querySelector<HTMLElement>(".message-group-bubbles");
     const item = buildBubbleItem(message, allowReply, imageDataUrl);
     bubblesContainer?.append(item);
+
+    if (message.role !== "user" && message.sticker) {
+      const stickerEl = buildStickerElement(message.sticker);
+      if (stickerEl) {
+        bubblesContainer?.append(stickerEl);
+      }
+    }
+
     return item;
   };
 
@@ -403,6 +412,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         character_id: null,
         content: content || "[Lampiran]",
         emotion: null,
+        sticker: null,
         reply_to_id: replyTarget?.id ?? null,
         reply_to_preview: replyTarget,
         has_image: Boolean(attachments?.imageDataUrl),

@@ -9,14 +9,16 @@ use crate::config::ConfigState;
 use crate::context::{collect_ambient_context, format_context_for_prompt};
 use crate::db::queries::{
     self, create_session, delete_message_by_id, get_active_session, insert_message,
-    load_recent_messages, MessageRecord,
+    list_all_memories, load_recent_messages, MessageRecord,
 };
 use crate::db::DbState;
-use crate::llm::gemini::GeminiProvider;
-use crate::llm::persona::{build_claudia_system_prompt, build_welcome_greeting};
-use crate::llm::{LlmError, LlmImageAttachment, LlmMessage, LlmProvider, LlmRequest, MessageRole};
+use crate::llm::persona::{build_claudia_system_prompt_with_memories, build_welcome_greeting};
+use crate::llm::{
+    build_active_provider, LlmImageAttachment, LlmMessage, LlmRequest, MessageRole,
+};
+use crate::memory::extractor::{spawn_background_memory_extraction, MemoryExtractionState};
+use crate::memory::select_relevant_memories;
 use crate::profile::load_or_create_profile;
-use crate::secrets::resolve_gemini_api_key;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImageAttachmentInput {
@@ -100,6 +102,7 @@ pub async fn send_message(
     config_state: State<'_, ConfigState>,
     db: State<'_, DbState>,
     action_store: State<'_, PendingActionStore>,
+    extraction_state: State<'_, MemoryExtractionState>,
     app: AppHandle,
 ) -> Result<SendMessagePayload, String> {
     let trimmed = content.trim();
@@ -113,19 +116,12 @@ pub async fn send_message(
         return Err("Pesan tidak boleh kosong.".to_string());
     }
 
-    let (api_key, _) =
-        resolve_gemini_api_key()?.ok_or_else(|| LlmError::MissingApiKey.to_user_message())?;
-
     let cfg = config_state.snapshot()?;
-    let llm_config = cfg.llm;
-    if llm_config.provider != "gemini" {
-        return Err(format!(
-            "Provider '{}' belum didukung.",
-            llm_config.provider
-        ));
-    }
+    let provider = build_active_provider(&cfg).map_err(|err| err.to_user_message())?;
 
-    let context_cfg = cfg.context;
+    let llm_config = cfg.llm.clone();
+    let context_cfg = cfg.context.clone();
+    let memory_cfg = cfg.memory.clone();
     let should_collect_ambient = include_ambient_context.unwrap_or(context_cfg.enabled);
     let ambient_block = if should_collect_ambient && context_cfg.enabled {
         let snapshot = collect_ambient_context(&context_cfg).await;
@@ -142,7 +138,7 @@ pub async fn send_message(
     let attachment_note = build_attachment_note(image.as_ref(), clean_clipboard.as_deref());
     let has_image = image.is_some();
 
-    let (session_id, user_message, mut llm_messages) = {
+    let (session_id, user_message, mut llm_messages, injected_memories) = {
         let conn = db
             .0
             .lock()
@@ -155,6 +151,7 @@ pub async fn send_message(
             "user",
             None,
             &stored_content,
+            None,
             None,
             reply_to_id.as_deref(),
             has_image,
@@ -177,7 +174,14 @@ pub async fn send_message(
             })
             .collect();
 
-        (session.id, saved_user, mapped)
+        let memories = if memory_cfg.enabled {
+            let all_memories = list_all_memories(&conn).unwrap_or_default();
+            select_relevant_memories(&all_memories, &stored_content, memory_cfg.max_injected_memories)
+        } else {
+            Vec::new()
+        };
+
+        (session.id, saved_user, mapped, memories)
     };
 
     if let Some(last_msg) = llm_messages.last_mut() {
@@ -205,11 +209,9 @@ pub async fn send_message(
     }
 
     let profile = load_or_create_profile();
-    let provider = GeminiProvider::new(api_key, llm_config.model)
-        .map_err(|err| err.to_user_message())?;
 
     let request = LlmRequest {
-        system_prompt: build_claudia_system_prompt(&profile),
+        system_prompt: build_claudia_system_prompt_with_memories(&profile, &injected_memories),
         messages: llm_messages,
         temperature: llm_config.temperature,
     };
@@ -225,14 +227,21 @@ pub async fn send_message(
     };
 
     let emotion_str = reply.emotion.as_str().to_string();
+    let sticker_opt = reply.sticker.clone();
     let assistant_messages = {
         let conn = db
             .0
             .lock()
             .map_err(|_| "Database lock poisoned".to_string())?;
 
+        let last_idx = reply.bubbles.len().saturating_sub(1);
         let mut saved_bubbles = Vec::with_capacity(reply.bubbles.len());
-        for bubble in &reply.bubbles {
+        for (idx, bubble) in reply.bubbles.iter().enumerate() {
+            let bubble_sticker = if idx == last_idx {
+                sticker_opt.as_deref()
+            } else {
+                None
+            };
             let saved = queries::insert_message(
                 &conn,
                 &session_id,
@@ -240,6 +249,7 @@ pub async fn send_message(
                 Some("claudia"),
                 bubble,
                 Some(&emotion_str),
+                bubble_sticker,
                 None,
                 false,
                 None,
@@ -248,6 +258,12 @@ pub async fn send_message(
         }
         saved_bubbles
     };
+
+    if memory_cfg.enabled
+        && extraction_state.record_user_message_and_check(memory_cfg.extract_every_n_user_messages)
+    {
+        spawn_background_memory_extraction(app.clone());
+    }
 
     let mut pending_action = None;
     let mut auto_executed_action = None;

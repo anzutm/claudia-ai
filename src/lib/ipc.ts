@@ -52,6 +52,17 @@ export interface ActionsConfig {
   notes_dir: string | null;
 }
 
+export interface MemoryConfig {
+  enabled: boolean;
+  extract_every_n_user_messages: number;
+  max_injected_memories: number;
+}
+
+export interface OpenAiCompatConfig {
+  base_url: string;
+  model: string;
+}
+
 export interface AppConfig {
   window: WindowConfig;
   appearance: AppearanceConfig;
@@ -60,6 +71,8 @@ export interface AppConfig {
   context: ContextConfig;
   proactive: ProactiveConfig;
   actions: ActionsConfig;
+  memory: MemoryConfig;
+  openai_compat: OpenAiCompatConfig;
 }
 
 export interface ApiKeyStatus {
@@ -81,6 +94,7 @@ export interface MessageRecord {
   character_id: string | null;
   content: string;
   emotion: string | null;
+  sticker: string | null;
   reply_to_id: string | null;
   reply_to_preview: ReplyPreview | null;
   has_image: boolean;
@@ -130,6 +144,34 @@ export interface ProactiveMessageEvent {
   messages: MessageRecord[];
   emotion: string;
   trigger_kind: string;
+}
+
+export interface MemoryItem {
+  id: string;
+  category: "preference" | "project" | "habit" | "personal" | string;
+  content: string;
+  importance: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProviderSettingsPayload {
+  active_provider: "gemini" | "openai_compat" | string;
+  gemini_model: string;
+  openai_base_url: string;
+  openai_model: string;
+  gemini_key_status: ApiKeyStatus;
+  openai_key_status: ApiKeyStatus;
+  active_model_display: string;
+}
+
+export interface UpdateProviderRequest {
+  active_provider: "gemini" | "openai_compat";
+  gemini_model: string;
+  openai_base_url: string;
+  openai_model: string;
+  openai_api_key?: string | null;
+  clear_openai_key?: boolean;
 }
 
 export interface MprisContext {
@@ -292,4 +334,34 @@ export async function triggerProactiveTest(
   kind: "high_thermal_or_ram" | "late_night_care" | "gentle_checkin",
 ): Promise<ProactiveMessageEvent> {
   return invoke<ProactiveMessageEvent>("trigger_proactive_test", { kind });
+}
+
+export async function listMemories(): Promise<MemoryItem[]> {
+  return invoke<MemoryItem[]>("list_memories");
+}
+
+export async function addMemory(
+  category: string,
+  content: string,
+  importance: number,
+): Promise<MemoryItem> {
+  return invoke<MemoryItem>("add_memory", { category, content, importance });
+}
+
+export async function deleteMemory(id: string): Promise<void> {
+  return invoke<void>("delete_memory", { id });
+}
+
+export async function extractMemoriesNow(): Promise<number> {
+  return invoke<number>("extract_memories_now");
+}
+
+export async function getProviderSettings(): Promise<ProviderSettingsPayload> {
+  return invoke<ProviderSettingsPayload>("get_provider_settings");
+}
+
+export async function updateProviderSettings(
+  payload: UpdateProviderRequest,
+): Promise<ProviderSettingsPayload> {
+  return invoke<ProviderSettingsPayload>("update_provider_settings", { payload });
 }

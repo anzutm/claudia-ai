@@ -13,7 +13,7 @@ pub fn resolve_db_path() -> Result<PathBuf, String> {
     Ok(base_dir.join("claudia").join("claudia.db"))
 }
 
-fn run_migrations(conn: &Connection) -> Result<(), String> {
+pub(crate) fn run_migrations(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;
@@ -40,14 +40,26 @@ fn run_migrations(conn: &Connection) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_messages_session_created
             ON messages (session_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS memories (
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL CHECK (category IN ('preference', 'project', 'habit', 'personal')),
+            content TEXT NOT NULL,
+            importance INTEGER NOT NULL DEFAULT 3 CHECK (importance BETWEEN 1 AND 5),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_memories_updated
+            ON memories (updated_at DESC);
         ",
     )
     .map_err(|err| format!("Failed to initialize SQLite schema: {}", err))?;
 
-    ensure_message_attachment_columns(conn)
+    ensure_message_extra_columns(conn)
 }
 
-fn ensure_message_attachment_columns(conn: &Connection) -> Result<(), String> {
+fn ensure_message_extra_columns(conn: &Connection) -> Result<(), String> {
     let mut stmt = conn
         .prepare("PRAGMA table_info(messages)")
         .map_err(|err| format!("Failed to inspect messages table schema: {}", err))?;
@@ -58,11 +70,14 @@ fn ensure_message_attachment_columns(conn: &Connection) -> Result<(), String> {
 
     let mut has_image_col = false;
     let mut has_note_col = false;
+    let mut has_sticker_col = false;
+
     for col in cols {
         let name = col.map_err(|err| format!("Failed to decode column name: {}", err))?;
         match name.as_str() {
             "has_image" => has_image_col = true,
             "attachment_note" => has_note_col = true,
+            "sticker" => has_sticker_col = true,
             _ => {}
         }
     }
@@ -81,6 +96,11 @@ fn ensure_message_attachment_columns(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|err| format!("Failed to migrate attachment_note column: {}", err))?;
+    }
+
+    if !has_sticker_col {
+        conn.execute("ALTER TABLE messages ADD COLUMN sticker TEXT", [])
+            .map_err(|err| format!("Failed to migrate sticker column: {}", err))?;
     }
 
     Ok(())
@@ -111,4 +131,65 @@ pub fn init_database() -> Result<DbState, String> {
     queries::ensure_default_session(&conn)?;
 
     Ok(DbState(Mutex::new(conn)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_messages_table_without_losing_rows() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch(
+            "
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                character_id TEXT,
+                content TEXT NOT NULL,
+                emotion TEXT,
+                reply_to_id TEXT,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, created_at, updated_at)
+            VALUES ('s1', 'Old Chat', 100, 100);
+            INSERT INTO messages (id, session_id, role, character_id, content, emotion, reply_to_id, created_at)
+            VALUES ('m1', 's1', 'user', NULL, 'halo lama', NULL, NULL, 101);
+            ",
+        )
+        .expect("seed legacy schema");
+
+        run_migrations(&conn).expect("migrations should succeed on legacy db");
+        run_migrations(&conn).expect("migrations should be idempotent");
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages WHERE id = 'm1'", [], |r| r.get(0))
+            .expect("query legacy message");
+        assert_eq!(count, 1);
+
+        let sticker_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'sticker'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("check sticker column");
+        assert_eq!(sticker_exists, 1);
+
+        let memories_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("check memories table");
+        assert_eq!(memories_exists, 1);
+    }
 }

@@ -5,6 +5,7 @@ mod context;
 mod db;
 mod focus;
 mod llm;
+mod memory;
 mod proactive;
 mod profile;
 mod secrets;
@@ -13,6 +14,7 @@ mod tray;
 use actions::PendingActionStore;
 use config::{load_or_create_config, ConfigState};
 use focus::FocusState;
+use memory::extractor::MemoryExtractionState;
 use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -36,6 +38,7 @@ pub fn run() {
             app.manage(db_state);
             app.manage(FocusState::default());
             app.manage(PendingActionStore::default());
+            app.manage(MemoryExtractionState::default());
 
             tray::setup_tray(app.handle())?;
             proactive::spawn_proactive_watcher(app.handle().clone());
@@ -76,6 +79,12 @@ pub fn run() {
             commands::actions::confirm_local_action,
             commands::actions::reject_local_action,
             commands::proactive::trigger_proactive_test,
+            commands::memory::list_memories,
+            commands::memory::add_memory,
+            commands::memory::delete_memory,
+            commands::memory::extract_memories_now,
+            commands::provider::get_provider_settings,
+            commands::provider::update_provider_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

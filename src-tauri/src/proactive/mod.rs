@@ -16,11 +16,9 @@ use crate::db::queries::{
 };
 use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
-use crate::llm::gemini::GeminiProvider;
 use crate::llm::persona::{build_claudia_system_prompt, build_proactive_trigger_prompt};
-use crate::llm::{Emotion, LlmMessage, LlmProvider, LlmRequest, MessageRole};
+use crate::llm::{build_active_provider, Emotion, LlmMessage, LlmRequest, MessageRole};
 use crate::profile::{load_or_create_profile, UserProfile};
-use crate::secrets::resolve_gemini_api_key;
 use rules::{compute_night_key, parse_hyprctl_fullscreen, ProactiveEvalInput, ProactiveTracker, TriggerKind};
 
 pub const EVENT_PROACTIVE_MESSAGE: &str = "claudia://proactive-message";
@@ -105,8 +103,8 @@ pub async fn dispatch_proactive_trigger(
         .ok_or_else(|| "Database state tidak tersedia.".to_string())?;
 
     let cfg = config_state.snapshot()?;
-    let llm_config = cfg.llm;
     let desktop_notifications = cfg.proactive.desktop_notifications;
+    let temperature = cfg.llm.temperature;
     let profile = load_or_create_profile();
 
     let (session_id, mut history_msgs) = {
@@ -141,24 +139,19 @@ pub async fn dispatch_proactive_trigger(
         image: None,
     });
 
-    let (emotion, bubbles) = match resolve_gemini_api_key() {
-        Ok(Some((api_key, _))) if llm_config.provider == "gemini" => {
-            match GeminiProvider::new(api_key, llm_config.model) {
-                Ok(provider) => {
-                    let req = LlmRequest {
-                        system_prompt: build_claudia_system_prompt(&profile),
-                        messages: history_msgs,
-                        temperature: llm_config.temperature,
-                    };
-                    match provider.generate(&req).await {
-                        Ok(reply) => (reply.emotion, reply.bubbles),
-                        Err(_) => local_fallback_proactive(kind, &profile),
-                    }
-                }
+    let (emotion, bubbles) = match build_active_provider(&cfg) {
+        Ok(provider) => {
+            let req = LlmRequest {
+                system_prompt: build_claudia_system_prompt(&profile),
+                messages: history_msgs,
+                temperature,
+            };
+            match provider.generate(&req).await {
+                Ok(reply) => (reply.emotion, reply.bubbles),
                 Err(_) => local_fallback_proactive(kind, &profile),
             }
         }
-        _ => local_fallback_proactive(kind, &profile),
+        Err(_) => local_fallback_proactive(kind, &profile),
     };
 
     let emotion_str = emotion.as_str().to_string();
@@ -176,6 +169,7 @@ pub async fn dispatch_proactive_trigger(
                 Some("claudia"),
                 bubble,
                 Some(&emotion_str),
+                None,
                 None,
                 false,
                 None,

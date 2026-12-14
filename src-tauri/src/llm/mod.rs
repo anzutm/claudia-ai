@@ -1,8 +1,16 @@
 pub mod gemini;
+pub mod openai_compat;
 pub mod persona;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+
+use crate::config::AppConfig;
+use crate::secrets::{resolve_gemini_api_key, resolve_openai_api_key};
+use gemini::GeminiProvider;
+use openai_compat::OpenAiCompatibleProvider;
+
+pub const VALID_STICKERS: [&str; 6] = ["cheer", "smug", "shy", "sleepy", "thinking", "pat"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -79,6 +87,7 @@ pub struct ToolRequest {
 pub struct ClaudiaReply {
     pub emotion: Emotion,
     pub bubbles: Vec<String>,
+    pub sticker: Option<String>,
     pub tool_request: Option<ToolRequest>,
 }
 
@@ -97,27 +106,27 @@ impl LlmError {
     pub fn to_user_message(&self) -> String {
         match self {
             Self::MissingApiKey => {
-                "Gemini API key belum diatur. Buka ikon kunci di header untuk menempelkan API key."
+                "API key belum diatur. Buka pengaturan API key atau pilih provider lokal (Ollama) di footer sidebar."
                     .to_string()
             }
             Self::InvalidApiKey => {
-                "Gemini API key ditolak atau tidak valid. Periksa kembali API key di pengaturan."
+                "API key ditolak atau tidak valid. Periksa kembali kredensial di pengaturan."
                     .to_string()
             }
             Self::RateLimited => {
-                "Gemini Free Tier sedang mencapai batas permintaan (429). Tunggu sebentar lalu coba lagi."
+                "Provider sedang mencapai batas permintaan (429). Tunggu sebentar lalu coba lagi."
                     .to_string()
             }
             Self::ServiceUnavailable => {
-                "Server Gemini sedang sibuk sementara (503). Silakan coba lagi beberapa saat lagi."
+                "Server LLM sedang sibuk sementara (503). Silakan coba lagi beberapa saat lagi."
                     .to_string()
             }
             Self::Timeout => {
-                "Permintaan ke Gemini melebihi batas waktu 60 detik. Periksa koneksi internet lalu coba lagi."
+                "Permintaan ke LLM melebihi batas waktu 60 detik. Periksa koneksi atau server lokal lalu coba lagi."
                     .to_string()
             }
             Self::Network(detail) => format!(
-                "Tidak dapat terhubung ke layanan Gemini (kemungkinan offline): {}",
+                "Tidak dapat terhubung ke layanan LLM: {}",
                 detail
             ),
             Self::ProviderError(detail) => format!("Terjadi kendala pada layanan LLM: {}", detail),
@@ -128,6 +137,34 @@ impl LlmError {
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError>;
+    async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError>;
+}
+
+pub fn build_active_provider(config: &AppConfig) -> Result<Box<dyn LlmProvider>, LlmError> {
+    match config.llm.provider.trim() {
+        "gemini" => {
+            let (api_key, _) = resolve_gemini_api_key()
+                .map_err(LlmError::ProviderError)?
+                .ok_or(LlmError::MissingApiKey)?;
+            let provider = GeminiProvider::new(api_key, config.llm.model.clone())?;
+            Ok(Box::new(provider))
+        }
+        "openai_compat" => {
+            let api_key = resolve_openai_api_key()
+                .map_err(LlmError::ProviderError)?
+                .map(|(k, _)| k);
+            let provider = OpenAiCompatibleProvider::new(
+                config.openai_compat.base_url.clone(),
+                config.openai_compat.model.clone(),
+                api_key,
+            )?;
+            Ok(Box::new(provider))
+        }
+        other => Err(LlmError::ProviderError(format!(
+            "Provider '{}' belum didukung.",
+            other
+        ))),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,7 +179,20 @@ struct RawToolRequest {
 struct RawClaudiaReply {
     emotion: Option<String>,
     bubbles: Option<Vec<String>>,
+    sticker: Option<String>,
     tool_request: Option<serde_json::Value>,
+}
+
+fn normalize_sticker(raw: Option<String>) -> Option<String> {
+    let candidate = raw?.trim().to_ascii_lowercase();
+    if candidate.is_empty() || candidate == "none" {
+        return None;
+    }
+    if VALID_STICKERS.contains(&candidate.as_str()) {
+        Some(candidate)
+    } else {
+        None
+    }
 }
 
 fn normalize_tool_request(raw: Option<serde_json::Value>) -> Option<ToolRequest> {
@@ -235,6 +285,7 @@ fn normalize_parsed_reply(parsed: RawClaudiaReply, fallback_raw: &str) -> Claudi
     ClaudiaReply {
         emotion,
         bubbles,
+        sticker: normalize_sticker(parsed.sticker),
         tool_request: normalize_tool_request(parsed.tool_request),
     }
 }
@@ -265,6 +316,7 @@ pub fn parse_claudia_reply(raw: &str) -> ClaudiaReply {
         } else {
             fallback_text
         }],
+        sticker: None,
         tool_request: None,
     }
 }
@@ -275,19 +327,39 @@ mod tests {
 
     #[test]
     fn parses_valid_json_reply() {
-        let input = r#"{"emotion":"happy","bubbles":["Hai!","Ada yang bisa kubantu?"],"tool_request":null}"#;
+        let input = r#"{"emotion":"happy","bubbles":["Hai!","Ada yang bisa kubantu?"],"sticker":"cheer","tool_request":null}"#;
         let parsed = parse_claudia_reply(input);
         assert_eq!(parsed.emotion, Emotion::Happy);
         assert_eq!(parsed.bubbles, vec!["Hai!", "Ada yang bisa kubantu?"]);
+        assert_eq!(parsed.sticker, Some("cheer".to_string()));
         assert_eq!(parsed.tool_request, None);
     }
 
     #[test]
+    fn normalizes_sticker_none_null_and_invalid_values() {
+        let none_sticker = parse_claudia_reply(
+            r#"{"emotion":"smug","bubbles":["Hehe"],"sticker":"none","tool_request":null}"#,
+        );
+        assert_eq!(none_sticker.sticker, None);
+
+        let null_sticker = parse_claudia_reply(
+            r#"{"emotion":"smug","bubbles":["Hehe"],"sticker":null,"tool_request":null}"#,
+        );
+        assert_eq!(null_sticker.sticker, None);
+
+        let unknown_sticker = parse_claudia_reply(
+            r#"{"emotion":"happy","bubbles":["Yo"],"sticker":"unknown_dance","tool_request":null}"#,
+        );
+        assert_eq!(unknown_sticker.sticker, None);
+    }
+
+    #[test]
     fn parses_json_inside_markdown_code_fence() {
-        let input = "```json\n{\"emotion\":\"thinking\",\"bubbles\":[\"Sebentar ya, aku cek dulu.\"],\"tool_request\":null}\n```";
+        let input = "```json\n{\"emotion\":\"thinking\",\"bubbles\":[\"Sebentar ya, aku cek dulu.\"],\"sticker\":null,\"tool_request\":null}\n```";
         let parsed = parse_claudia_reply(input);
         assert_eq!(parsed.emotion, Emotion::Thinking);
         assert_eq!(parsed.bubbles, vec!["Sebentar ya, aku cek dulu."]);
+        assert_eq!(parsed.sticker, None);
         assert_eq!(parsed.tool_request, None);
     }
 
@@ -296,6 +368,7 @@ mod tests {
         let input = r#"{
             "emotion":"happy",
             "bubbles":["Oke, aku skip ke lagu berikutnya ya."],
+            "sticker":null,
             "tool_request":{
                 "action":"media_control",
                 "target":"next",
@@ -335,6 +408,7 @@ mod tests {
         let parsed = parse_claudia_reply(input);
         assert_eq!(parsed.emotion, Emotion::Neutral);
         assert_eq!(parsed.bubbles, vec![input]);
+        assert_eq!(parsed.sticker, None);
         assert_eq!(parsed.tool_request, None);
     }
 

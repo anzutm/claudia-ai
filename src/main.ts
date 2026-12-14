@@ -3,18 +3,25 @@ import { createApiKeyModal } from "./components/api-key-modal";
 import { createChatFeed } from "./components/chat-feed";
 import { createComposer, type ComposerSubmitPayload } from "./components/composer";
 import { createHeader } from "./components/header";
+import { createMemoryModal } from "./components/memory-modal";
+import { createProviderModal } from "./components/provider-modal";
 import { createSidebar } from "./components/sidebar";
 import { BubbleQueue } from "./lib/bubble-queue";
 import {
+  addMemory,
   captureScreenshot,
   clearApiKey,
   confirmLocalAction,
+  deleteMemory,
+  extractMemoriesNow,
   getAmbientContextPreview,
   getApiKeyStatus,
   getConfig,
   getConfigPath,
   getFocusState,
+  getProviderSettings,
   hideWindow,
+  listMemories,
   loadChatHistory,
   readClipboardText,
   rejectLocalAction,
@@ -22,10 +29,12 @@ import {
   sendMessage,
   setApiKey,
   setFocusMode,
+  updateProviderSettings,
   type ApiKeyStatus,
   type FocusSnapshot,
   type MessageRecord,
   type ProactiveMessageEvent,
+  type ProviderSettingsPayload,
 } from "./lib/ipc";
 
 function createWelcomeMessage(sessionId: string, content: string): MessageRecord {
@@ -36,6 +45,7 @@ function createWelcomeMessage(sessionId: string, content: string): MessageRecord
     character_id: "claudia",
     content,
     emotion: "happy",
+    sticker: null,
     reply_to_id: null,
     reply_to_preview: null,
     has_image: false,
@@ -69,6 +79,7 @@ async function bootstrap(): Promise<void> {
     source: "none",
     masked_preview: null,
   };
+  let currentProviderSettings: ProviderSettingsPayload | null = null;
   let currentFocusState: FocusSnapshot = {
     enabled: false,
     until_timestamp: null,
@@ -104,6 +115,8 @@ async function bootstrap(): Promise<void> {
   let chatFeedController: ReturnType<typeof createChatFeed>;
   let composerController: ReturnType<typeof createComposer>;
   let apiKeyModalController: ReturnType<typeof createApiKeyModal>;
+  let providerModalController: ReturnType<typeof createProviderModal>;
+  let memoryModalController: ReturnType<typeof createMemoryModal>;
 
   const bubbleQueue = new BubbleQueue({
     onShowTyping: () => chatFeedController.showTyping(),
@@ -234,6 +247,19 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const openProviderModal = () => {
+    void getProviderSettings()
+      .then((settings) => {
+        currentProviderSettings = settings;
+        providerModalController.open(settings);
+      })
+      .catch(() => {
+        if (currentProviderSettings) {
+          providerModalController.open(currentProviderSettings);
+        }
+      });
+  };
+
   sidebarController = createSidebar({
     onRefreshContext: () => {
       void refreshContextPreview();
@@ -242,6 +268,10 @@ async function bootstrap(): Promise<void> {
       if (enabled) {
         void refreshContextPreview();
       }
+    },
+    onOpenProvider: openProviderModal,
+    onOpenMemory: () => {
+      memoryModalController.open();
     },
   });
 
@@ -327,6 +357,27 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  providerModalController = createProviderModal({
+    onSave: (payload) => updateProviderSettings(payload),
+    onOpenGeminiKey: () => apiKeyModalController.open(currentKeyStatus),
+    onUpdated: (settings) => {
+      currentProviderSettings = settings;
+      currentKeyStatus = settings.gemini_key_status;
+      headerController.setApiKeyConfigured(
+        settings.active_provider === "openai_compat" || settings.gemini_key_status.has_api_key,
+      );
+      sidebarController.setModelName(settings.active_model_display);
+      chatFeedController.clearError();
+    },
+  });
+
+  memoryModalController = createMemoryModal({
+    onList: () => listMemories(),
+    onAdd: (category, content, importance) => addMemory(category, content, importance),
+    onDelete: (id) => deleteMemory(id),
+    onExtractNow: () => extractMemoriesNow(),
+  });
+
   const chatColumn = document.createElement("div");
   chatColumn.className = "chat-column";
   chatColumn.append(
@@ -340,6 +391,8 @@ async function bootstrap(): Promise<void> {
     sidebarBackdrop,
     chatColumn,
     apiKeyModalController.element,
+    providerModalController.element,
+    memoryModalController.element,
   );
 
   void listen<FocusSnapshot>("claudia://focus-changed", (event) => {
@@ -370,25 +423,30 @@ async function bootstrap(): Promise<void> {
   }, 30_000);
 
   try {
-    const [config, configPath, keyStatus, focusSnapshot, history] = await Promise.all([
-      getConfig(),
-      getConfigPath(),
-      getApiKeyStatus(),
-      getFocusState(),
-      loadChatHistory(50),
-    ]);
+    const [config, configPath, keyStatus, providerSettings, focusSnapshot, history] =
+      await Promise.all([
+        getConfig(),
+        getConfigPath(),
+        getApiKeyStatus(),
+        getProviderSettings(),
+        getFocusState(),
+        loadChatHistory(50),
+      ]);
 
     activeSessionId = history.session_id;
+    currentProviderSettings = providerSettings;
     applyFocusSnapshot(focusSnapshot);
 
-    sidebarController.setModelName(config.llm.model, `Config: ${configPath}`);
+    sidebarController.setModelName(providerSettings.active_model_display, `Config: ${configPath}`);
     sidebarController.setContextEnabled(config.context.enabled);
     if (config.context.enabled) {
       void refreshContextPreview();
     }
 
     currentKeyStatus = keyStatus;
-    headerController.setApiKeyConfigured(keyStatus.has_api_key);
+    const keyReady =
+      providerSettings.active_provider === "openai_compat" || keyStatus.has_api_key;
+    headerController.setApiKeyConfigured(keyReady);
 
     if (history.messages.length === 0) {
       chatFeedController.setMessages([
@@ -403,7 +461,7 @@ async function bootstrap(): Promise<void> {
       sidebarController.setExpression(lastAssistant?.emotion ?? "neutral");
     }
 
-    if (!keyStatus.has_api_key) {
+    if (!keyReady) {
       apiKeyModalController.open(keyStatus);
     } else {
       composerController.focus();

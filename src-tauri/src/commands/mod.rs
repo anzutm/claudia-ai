@@ -2,6 +2,8 @@ pub mod actions;
 pub mod chat;
 pub mod context;
 pub mod focus;
+pub mod memory;
 pub mod proactive;
+pub mod provider;
 pub mod secrets;
 pub mod window;

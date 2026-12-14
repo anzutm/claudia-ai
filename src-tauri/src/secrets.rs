@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const ENV_GEMINI_API_KEY: &str = "CLAUDIA_GEMINI_API_KEY";
+const ENV_OPENAI_API_KEY: &str = "CLAUDIA_OPENAI_API_KEY";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiKeyStatus {
@@ -17,6 +18,7 @@ pub struct ApiKeyStatus {
 #[serde(default)]
 struct SecretsFile {
     gemini_api_key: String,
+    openai_api_key: String,
 }
 
 pub fn resolve_secrets_path() -> Result<PathBuf, String> {
@@ -51,6 +53,28 @@ fn enforce_private_permissions(path: &Path) -> Result<(), String> {
 #[cfg(not(unix))]
 fn enforce_private_permissions(_path: &Path) -> Result<(), String> {
     Ok(())
+}
+
+fn read_secrets_file(path: &Path) -> Result<SecretsFile, String> {
+    if !path.exists() {
+        return Ok(SecretsFile::default());
+    }
+
+    let raw = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "Failed to read secrets file '{}': {}",
+            path.display(),
+            err
+        )
+    })?;
+
+    toml::from_str::<SecretsFile>(&raw).map_err(|err| {
+        format!(
+            "Failed to parse secrets file '{}': {}",
+            path.display(),
+            err
+        )
+    })
 }
 
 fn write_secrets_file(path: &Path, data: &SecretsFile) -> Result<(), String> {
@@ -95,35 +119,6 @@ fn write_secrets_file(path: &Path, data: &SecretsFile) -> Result<(), String> {
     enforce_private_permissions(path)
 }
 
-fn read_secrets_file_key(path: &Path) -> Result<Option<String>, String> {
-    if !path.exists() {
-        return Ok(None);
-    }
-
-    let raw = fs::read_to_string(path).map_err(|err| {
-        format!(
-            "Failed to read secrets file '{}': {}",
-            path.display(),
-            err
-        )
-    })?;
-
-    let parsed: SecretsFile = toml::from_str(&raw).map_err(|err| {
-        format!(
-            "Failed to parse secrets file '{}': {}",
-            path.display(),
-            err
-        )
-    })?;
-
-    let trimmed = parsed.gemini_api_key.trim().to_string();
-    if trimmed.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(trimmed))
-    }
-}
-
 pub fn ensure_secrets_file() -> Result<(), String> {
     let path = resolve_secrets_path()?;
     if !path.exists() {
@@ -134,8 +129,11 @@ pub fn ensure_secrets_file() -> Result<(), String> {
     Ok(())
 }
 
-pub fn resolve_gemini_api_key() -> Result<Option<(String, &'static str)>, String> {
-    if let Ok(env_val) = env::var(ENV_GEMINI_API_KEY) {
+fn resolve_key_with_env(
+    env_var: &str,
+    extractor: impl FnOnce(&SecretsFile) -> &str,
+) -> Result<Option<(String, &'static str)>, String> {
+    if let Ok(env_val) = env::var(env_var) {
         let trimmed = env_val.trim().to_string();
         if !trimmed.is_empty() {
             return Ok(Some((trimmed, "env")));
@@ -143,26 +141,44 @@ pub fn resolve_gemini_api_key() -> Result<Option<(String, &'static str)>, String
     }
 
     let path = resolve_secrets_path()?;
-    if let Some(file_key) = read_secrets_file_key(&path)? {
-        return Ok(Some((file_key, "file")));
+    let secrets = read_secrets_file(&path)?;
+    let file_key = extractor(&secrets).trim().to_string();
+    if file_key.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((file_key, "file")))
     }
-
-    Ok(None)
 }
 
-pub fn get_api_key_status_info() -> Result<ApiKeyStatus, String> {
-    match resolve_gemini_api_key()? {
-        Some((key, source)) => Ok(ApiKeyStatus {
+pub fn resolve_gemini_api_key() -> Result<Option<(String, &'static str)>, String> {
+    resolve_key_with_env(ENV_GEMINI_API_KEY, |s| &s.gemini_api_key)
+}
+
+pub fn resolve_openai_api_key() -> Result<Option<(String, &'static str)>, String> {
+    resolve_key_with_env(ENV_OPENAI_API_KEY, |s| &s.openai_api_key)
+}
+
+fn to_status(resolved: Option<(String, &'static str)>) -> ApiKeyStatus {
+    match resolved {
+        Some((key, source)) => ApiKeyStatus {
             has_api_key: true,
             source: source.to_string(),
             masked_preview: Some(mask_key(&key)),
-        }),
-        None => Ok(ApiKeyStatus {
+        },
+        None => ApiKeyStatus {
             has_api_key: false,
             source: "none".to_string(),
             masked_preview: None,
-        }),
+        },
     }
+}
+
+pub fn get_api_key_status_info() -> Result<ApiKeyStatus, String> {
+    Ok(to_status(resolve_gemini_api_key()?))
+}
+
+pub fn get_openai_api_key_status_info() -> Result<ApiKeyStatus, String> {
+    Ok(to_status(resolve_openai_api_key()?))
 }
 
 pub fn save_gemini_api_key(raw_key: &str) -> Result<ApiKeyStatus, String> {
@@ -172,9 +188,8 @@ pub fn save_gemini_api_key(raw_key: &str) -> Result<ApiKeyStatus, String> {
     }
 
     let path = resolve_secrets_path()?;
-    let payload = SecretsFile {
-        gemini_api_key: trimmed.to_string(),
-    };
+    let mut payload = read_secrets_file(&path)?;
+    payload.gemini_api_key = trimmed.to_string();
     write_secrets_file(&path, &payload)?;
 
     get_api_key_status_info()
@@ -182,6 +197,30 @@ pub fn save_gemini_api_key(raw_key: &str) -> Result<ApiKeyStatus, String> {
 
 pub fn clear_gemini_api_key() -> Result<ApiKeyStatus, String> {
     let path = resolve_secrets_path()?;
-    write_secrets_file(&path, &SecretsFile::default())?;
+    let mut payload = read_secrets_file(&path)?;
+    payload.gemini_api_key.clear();
+    write_secrets_file(&path, &payload)?;
     get_api_key_status_info()
+}
+
+pub fn save_openai_api_key(raw_key: &str) -> Result<ApiKeyStatus, String> {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() {
+        return Err("OpenAI API key cannot be empty".to_string());
+    }
+
+    let path = resolve_secrets_path()?;
+    let mut payload = read_secrets_file(&path)?;
+    payload.openai_api_key = trimmed.to_string();
+    write_secrets_file(&path, &payload)?;
+
+    get_openai_api_key_status_info()
+}
+
+pub fn clear_openai_api_key() -> Result<ApiKeyStatus, String> {
+    let path = resolve_secrets_path()?;
+    let mut payload = read_secrets_file(&path)?;
+    payload.openai_api_key.clear();
+    write_secrets_file(&path, &payload)?;
+    get_openai_api_key_status_info()
 }

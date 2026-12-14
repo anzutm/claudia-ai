@@ -12,8 +12,12 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::config::ActionsConfig;
+use crate::db::queries::{get_active_session, insert_message};
+use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::ToolRequest;
+use crate::proactive::{ProactiveMessageEvent, EVENT_PROACTIVE_MESSAGE};
+use tauri::Emitter;
 use validator::{validate_tool_request, ValidatedAction};
 
 const ACTION_EXPIRY_SECS: i64 = 600;
@@ -141,23 +145,33 @@ pub async fn execute_validated_action(
                 .map_err(|err| format!("Gagal membuka URL lewat xdg-open: {}", err))?;
             Ok(format!("Tautan dibuka: {}", url))
         }
-        ValidatedAction::MediaControl { command } => {
-            let mut cmd = Command::new("playerctl");
-            cmd.arg(command.as_playerctl_arg())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+        ValidatedAction::MediaControl { command, count } => {
+            for idx in 0..count {
+                let mut cmd = Command::new("playerctl");
+                cmd.arg(command.as_playerctl_arg())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
 
-            let output = tokio::time::timeout(ACTION_CLI_TIMEOUT, cmd.output())
-                .await
-                .map_err(|_| "Perintah playerctl melebihi batas waktu.".to_string())?
-                .map_err(|err| format!("Gagal menjalankan playerctl: {}", err))?;
+                let output = tokio::time::timeout(ACTION_CLI_TIMEOUT, cmd.output())
+                    .await
+                    .map_err(|_| "Perintah playerctl melebihi batas waktu.".to_string())?
+                    .map_err(|err| format!("Gagal menjalankan playerctl: {}", err))?;
 
-            if !output.status.success() {
-                return Err("Tidak ada pemutar media aktif untuk dikontrol.".to_string());
+                if !output.status.success() {
+                    return Err("Tidak ada pemutar media aktif untuk dikontrol.".to_string());
+                }
+
+                if idx + 1 < count {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                }
             }
-            Ok(format!("Kontrol media '{}' dijalankan.", command.label()))
+            if count > 1 {
+                Ok(format!("Kontrol media '{}' dijalankan {} kali.", command.label(), count))
+            } else {
+                Ok(format!("Kontrol media '{}' dijalankan.", command.label()))
+            }
         }
         ValidatedAction::CopyToClipboard { text } => {
             let mut cmd = Command::new("wl-copy");
@@ -205,6 +219,56 @@ pub async fn execute_validated_action(
             } else {
                 Ok("Mode Fokus dimatikan.".to_string())
             }
+        }
+        ValidatedAction::SetTimer {
+            duration_mins,
+            label,
+        } => {
+            let app_clone = app.clone();
+            let timer_label = label.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(duration_mins as u64 * 60)).await;
+
+                let notice = format!("Timer selesai: {} ({} menit).", timer_label, duration_mins);
+
+                if let Some(db_state) = app_clone.try_state::<DbState>() {
+                    if let Ok(conn) = db_state.0.lock() {
+                        if let Ok(session) = get_active_session(&conn) {
+                            if let Ok(saved) = insert_message(
+                                &conn,
+                                &session.id,
+                                "assistant",
+                                Some("claudia"),
+                                &notice,
+                                Some("happy"),
+                                None,
+                                None,
+                                false,
+                                None,
+                            ) {
+                                let event = ProactiveMessageEvent {
+                                    session_id: session.id,
+                                    messages: vec![saved],
+                                    emotion: "happy".to_string(),
+                                    trigger_kind: "timer".to_string(),
+                                };
+                                let _ = app_clone.emit(EVENT_PROACTIVE_MESSAGE, event);
+                            }
+                        }
+                    }
+                }
+
+                let mut notify_cmd = Command::new("notify-send");
+                notify_cmd
+                    .args(["-a", "Claudia", "-t", "6000", "Claudia — Timer", &notice])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let _ = tokio::time::timeout(ACTION_CLI_TIMEOUT, notify_cmd.output()).await;
+            });
+
+            Ok(format!("{} dipasang untuk {} menit.", label, duration_mins))
         }
         ValidatedAction::CreateNote {
             filename,

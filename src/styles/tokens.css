@@ -1,14 +1,15 @@
 :root {
-  /* Core Surfaces */
-  --bg-main: #131318;
-  --bg-sidebar: #1a1a22;
-  --bg-card: #22222c;
-  --bubble-claudia: #24242f;
-  --bg-input: #1f1f29;
+  /* Core Frosted Glass Surfaces (paired with Hyprland native blur) */
+  --bg-main: rgba(19, 19, 24, 0.72);
+  --bg-sidebar: rgba(26, 26, 34, 0.68);
+  --bg-card: rgba(34, 34, 44, 0.56);
+  --bubble-claudia: rgba(36, 36, 47, 0.68);
+  --bg-input: rgba(31, 31, 41, 0.62);
+  --bg-code: rgba(14, 14, 20, 0.72);
 
   /* Borders & Dividers */
-  --border-input: #3a3a4a;
-  --border-divider: #2a2a35;
+  --border-input: rgba(255, 255, 255, 0.14);
+  --border-divider: rgba(255, 255, 255, 0.09);
 
   /* Typography Colors */
   --text-primary: #eeedf3;
@@ -18,9 +19,9 @@
   --accent: #a9b8ff;
   --accent-text: #15162a;
   --online-text: #6fe3c8;
-  --online-bg: #17302c;
+  --online-bg: rgba(23, 48, 44, 0.85);
   --mood-text: #f2c66d;
-  --mood-bg: #342b18;
+  --mood-bg: rgba(52, 43, 24, 0.85);
   --danger: #f87171;
   --danger-bg: rgba(248, 113, 113, 0.14);
   --danger-border: rgba(248, 113, 113, 0.42);

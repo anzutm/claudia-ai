@@ -26,11 +26,22 @@ pub struct MessageRecord {
     pub character_id: Option<String>,
     pub content: String,
     pub emotion: Option<String>,
+    pub sticker: Option<String>,
     pub reply_to_id: Option<String>,
     pub reply_to_preview: Option<ReplyPreview>,
     pub has_image: bool,
     pub attachment_note: Option<String>,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MemoryItem {
+    pub id: String,
+    pub category: String,
+    pub content: String,
+    pub importance: u8,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 pub fn now_epoch_ms() -> i64 {
@@ -126,6 +137,7 @@ pub fn load_recent_messages(
                 m.character_id,
                 m.content,
                 m.emotion,
+                m.sticker,
                 m.reply_to_id,
                 m.has_image,
                 m.attachment_note,
@@ -144,12 +156,12 @@ pub fn load_recent_messages(
 
     let rows = stmt
         .query_map(params![session_id, clamped_limit], |row| {
-            let reply_target_id: Option<String> = row.get(10)?;
+            let reply_target_id: Option<String> = row.get(11)?;
             let reply_to_preview = match reply_target_id {
                 Some(target_id) => {
-                    let target_role: String = row.get(11)?;
-                    let target_character: Option<String> = row.get(12)?;
-                    let target_content: String = row.get(13)?;
+                    let target_role: String = row.get(12)?;
+                    let target_character: Option<String> = row.get(13)?;
+                    let target_content: String = row.get(14)?;
                     Some(ReplyPreview {
                         id: target_id,
                         sender: sender_label(&target_role, target_character.as_deref()),
@@ -159,7 +171,7 @@ pub fn load_recent_messages(
                 None => None,
             };
 
-            let has_image_int: i64 = row.get(7)?;
+            let has_image_int: i64 = row.get(8)?;
             Ok(MessageRecord {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
@@ -167,11 +179,12 @@ pub fn load_recent_messages(
                 character_id: row.get(3)?,
                 content: row.get(4)?,
                 emotion: row.get(5)?,
-                reply_to_id: row.get(6)?,
+                sticker: row.get(6)?,
+                reply_to_id: row.get(7)?,
                 reply_to_preview,
                 has_image: has_image_int != 0,
-                attachment_note: row.get(8)?,
-                created_at: row.get(9)?,
+                attachment_note: row.get(9)?,
+                created_at: row.get(10)?,
             })
         })
         .map_err(|err| format!("Failed to load messages: {}", err))?;
@@ -211,6 +224,7 @@ pub fn get_reply_preview(
     .map_err(|err| format!("Failed to load reply target: {}", err))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn insert_message(
     conn: &Connection,
     session_id: &str,
@@ -218,6 +232,7 @@ pub fn insert_message(
     character_id: Option<&str>,
     content: &str,
     emotion: Option<&str>,
+    sticker: Option<&str>,
     reply_to_id: Option<&str>,
     has_image: bool,
     attachment_note: Option<&str>,
@@ -234,8 +249,8 @@ pub fn insert_message(
     let effective_reply_id = validated_reply.as_ref().map(|preview| preview.id.clone());
 
     conn.execute(
-        "INSERT INTO messages (id, session_id, role, character_id, content, emotion, reply_to_id, has_image, attachment_note, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO messages (id, session_id, role, character_id, content, emotion, sticker, reply_to_id, has_image, attachment_note, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id,
             session_id,
@@ -243,6 +258,7 @@ pub fn insert_message(
             character_id,
             content,
             emotion,
+            sticker,
             effective_reply_id,
             if has_image { 1_i64 } else { 0_i64 },
             attachment_note,
@@ -264,6 +280,7 @@ pub fn insert_message(
         character_id: character_id.map(str::to_string),
         content: content.to_string(),
         emotion: emotion.map(str::to_string),
+        sticker: sticker.map(str::to_string),
         reply_to_id: effective_reply_id,
         reply_to_preview: validated_reply,
         has_image,
@@ -288,4 +305,106 @@ pub fn get_last_message_timestamp(
         |row| row.get::<_, Option<i64>>(0),
     )
     .map_err(|err| format!("Failed to query last message timestamp: {}", err))
+}
+
+pub fn list_all_memories(conn: &Connection) -> Result<Vec<MemoryItem>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, category, content, importance, created_at, updated_at
+             FROM memories
+             ORDER BY importance DESC, updated_at DESC",
+        )
+        .map_err(|err| format!("Failed to prepare memories query: {}", err))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            let imp: i64 = row.get(3)?;
+            Ok(MemoryItem {
+                id: row.get(0)?,
+                category: row.get(1)?,
+                content: row.get(2)?,
+                importance: imp.clamp(1, 5) as u8,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })
+        .map_err(|err| format!("Failed to load memories: {}", err))?;
+
+    let mut items = Vec::new();
+    for item in rows {
+        items.push(item.map_err(|err| format!("Failed to read memory row: {}", err))?);
+    }
+    Ok(items)
+}
+
+pub fn insert_memory(
+    conn: &Connection,
+    category: &str,
+    content: &str,
+    importance: u8,
+) -> Result<MemoryItem, String> {
+    let id = Uuid::new_v4().to_string();
+    let now = now_epoch_ms();
+    let clamped_importance = importance.clamp(1, 5);
+
+    conn.execute(
+        "INSERT INTO memories (id, category, content, importance, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, category, content, clamped_importance as i64, now, now],
+    )
+    .map_err(|err| format!("Failed to insert memory: {}", err))?;
+
+    Ok(MemoryItem {
+        id,
+        category: category.to_string(),
+        content: content.to_string(),
+        importance: clamped_importance,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub fn update_memory(
+    conn: &Connection,
+    id: &str,
+    content: &str,
+    importance: u8,
+) -> Result<MemoryItem, String> {
+    let now = now_epoch_ms();
+    let clamped_importance = importance.clamp(1, 5);
+
+    conn.execute(
+        "UPDATE memories SET content = ?1, importance = ?2, updated_at = ?3 WHERE id = ?4",
+        params![content, clamped_importance as i64, now, id],
+    )
+    .map_err(|err| format!("Failed to update memory: {}", err))?;
+
+    conn.query_row(
+        "SELECT id, category, content, importance, created_at, updated_at
+         FROM memories
+         WHERE id = ?1",
+        params![id],
+        |row| {
+            let imp: i64 = row.get(3)?;
+            Ok(MemoryItem {
+                id: row.get(0)?,
+                category: row.get(1)?,
+                content: row.get(2)?,
+                importance: imp.clamp(1, 5) as u8,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        },
+    )
+    .map_err(|err| format!("Failed to reload updated memory: {}", err))
+}
+
+pub fn delete_memory_by_id(conn: &Connection, id: &str) -> Result<(), String> {
+    let affected = conn
+        .execute("DELETE FROM memories WHERE id = ?1", params![id])
+        .map_err(|err| format!("Failed to delete memory: {}", err))?;
+    if affected == 0 {
+        return Err("Memori tidak ditemukan.".to_string());
+    }
+    Ok(())
 }

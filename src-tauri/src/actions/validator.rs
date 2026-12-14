@@ -6,6 +6,8 @@ use crate::llm::ToolRequest;
 const MAX_CLIPBOARD_WRITE_CHARS: usize = 16_000;
 const MAX_NOTE_CONTENT_CHARS: usize = 32_000;
 const MAX_FOCUS_DURATION_MINS: u32 = 240;
+const MAX_TIMER_DURATION_MINS: u32 = 240;
+const MAX_MEDIA_REPEAT_COUNT: u32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaCommand {
@@ -39,6 +41,7 @@ pub enum ValidatedAction {
     },
     MediaControl {
         command: MediaCommand,
+        count: u32,
     },
     CopyToClipboard {
         text: String,
@@ -46,6 +49,10 @@ pub enum ValidatedAction {
     SetFocusMode {
         enabled: bool,
         duration_mins: Option<u32>,
+    },
+    SetTimer {
+        duration_mins: u32,
+        label: String,
     },
     CreateNote {
         filename: String,
@@ -64,6 +71,7 @@ impl ValidatedAction {
             Self::MediaControl { .. } => "media_control",
             Self::CopyToClipboard { .. } => "copy_to_clipboard",
             Self::SetFocusMode { .. } => "set_focus_mode",
+            Self::SetTimer { .. } => "set_timer",
             Self::CreateNote { .. } => "create_note",
             Self::LaunchApp { .. } => "launch_app",
         }
@@ -75,6 +83,7 @@ impl ValidatedAction {
             Self::MediaControl { .. } => "Kontrol Media",
             Self::CopyToClipboard { .. } => "Salin ke Clipboard",
             Self::SetFocusMode { .. } => "Mode Fokus",
+            Self::SetTimer { .. } => "Timer",
             Self::CreateNote { .. } => "Buat Catatan",
             Self::LaunchApp { .. } => "Buka Aplikasi",
         }
@@ -83,7 +92,13 @@ impl ValidatedAction {
     pub fn summary_target(&self) -> String {
         match self {
             Self::OpenUrl { url } => url.clone(),
-            Self::MediaControl { command } => command.label().to_string(),
+            Self::MediaControl { command, count } => {
+                if *count > 1 {
+                    format!("{} (×{})", command.label(), count)
+                } else {
+                    command.label().to_string()
+                }
+            }
             Self::CopyToClipboard { text } => {
                 let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let mut chars = compact.chars();
@@ -102,6 +117,10 @@ impl ValidatedAction {
                 (true, None) => "Aktifkan".to_string(),
                 (false, _) => "Nonaktifkan".to_string(),
             },
+            Self::SetTimer {
+                duration_mins,
+                label,
+            } => format!("{} ({} menit)", label, duration_mins),
             Self::CreateNote { filename, .. } => filename.clone(),
             Self::LaunchApp { executable } => executable.clone(),
         }
@@ -229,7 +248,16 @@ pub fn validate_tool_request(
                     return Err(format!("Perintah media '{}' tidak diizinkan.", raw_cmd));
                 }
             };
-            Ok(ValidatedAction::MediaControl { command })
+            let count = match req.value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw_count) => {
+                    let parsed = raw_count
+                        .parse::<u32>()
+                        .map_err(|_| "Jumlah pengulangan media tidak valid.".to_string())?;
+                    parsed.clamp(1, MAX_MEDIA_REPEAT_COUNT)
+                }
+                None => 1,
+            };
+            Ok(ValidatedAction::MediaControl { command, count })
         }
         "copy_to_clipboard" => {
             let raw_text = req
@@ -266,6 +294,33 @@ pub fn validate_tool_request(
             Ok(ValidatedAction::SetFocusMode {
                 enabled,
                 duration_mins,
+            })
+        }
+        "set_timer" => {
+            let raw_mins = req
+                .value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Durasi timer (menit) harus diisi.".to_string())?;
+            let parsed_mins = raw_mins
+                .parse::<u32>()
+                .map_err(|_| "Durasi timer harus berupa angka menit.".to_string())?;
+            if parsed_mins == 0 {
+                return Err("Durasi timer minimal 1 menit.".to_string());
+            }
+            let duration_mins = parsed_mins.min(MAX_TIMER_DURATION_MINS);
+            let label = req
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(60).collect::<String>())
+                .unwrap_or_else(|| format!("Timer {} menit", duration_mins));
+
+            Ok(ValidatedAction::SetTimer {
+                duration_mins,
+                label,
             })
         }
         "create_note" => {
@@ -361,9 +416,43 @@ mod tests {
         assert!(matches!(
             validate_tool_request(&valid_media, &cfg),
             Ok(ValidatedAction::MediaControl {
-                command: MediaCommand::Next
+                command: MediaCommand::Next,
+                count: 1
             })
         ));
+
+        let repeat_media = ToolRequest {
+            action: "media_control".to_string(),
+            target: Some("next".to_string()),
+            value: Some("2".to_string()),
+            reason: "Skip 2 tracks".to_string(),
+        };
+        assert!(matches!(
+            validate_tool_request(&repeat_media, &cfg),
+            Ok(ValidatedAction::MediaControl {
+                command: MediaCommand::Next,
+                count: 2
+            })
+        ));
+
+        let valid_timer = ToolRequest {
+            action: "set_timer".to_string(),
+            target: Some("Masak mie".to_string()),
+            value: Some("5".to_string()),
+            reason: "Pasang timer 5 menit".to_string(),
+        };
+        assert!(matches!(
+            validate_tool_request(&valid_timer, &cfg),
+            Ok(ValidatedAction::SetTimer { duration_mins: 5, .. })
+        ));
+
+        let zero_timer = ToolRequest {
+            action: "set_timer".to_string(),
+            target: None,
+            value: Some("0".to_string()),
+            reason: "Invalid".to_string(),
+        };
+        assert!(validate_tool_request(&zero_timer, &cfg).is_err());
 
         let bad_media = ToolRequest {
             action: "media_control".to_string(),
