@@ -1,8 +1,18 @@
+mod actions;
 mod commands;
 mod config;
+mod context;
+mod db;
+mod focus;
+mod llm;
+mod proactive;
+mod profile;
+mod secrets;
 mod tray;
 
+use actions::PendingActionStore;
 use config::{load_or_create_config, ConfigState};
+use focus::FocusState;
 use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -13,13 +23,22 @@ pub fn run() {
             let (loaded_config, config_path) = load_or_create_config()
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
 
+            secrets::ensure_secrets_file()
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+
+            let _ = profile::load_or_create_profile();
+
+            let db_state = db::init_database()
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+
             let start_hidden = loaded_config.window.start_hidden;
-            app.manage(ConfigState {
-                config: loaded_config,
-                path: config_path,
-            });
+            app.manage(ConfigState::new(loaded_config, config_path));
+            app.manage(db_state);
+            app.manage(FocusState::default());
+            app.manage(PendingActionStore::default());
 
             tray::setup_tray(app.handle())?;
+            proactive::spawn_proactive_watcher(app.handle().clone());
 
             if start_hidden {
                 if let Some(main_window) = app.get_webview_window("main") {
@@ -43,6 +62,20 @@ pub fn run() {
             commands::window::toggle_window,
             commands::window::hide_window,
             commands::window::show_window,
+            commands::secrets::get_api_key_status,
+            commands::secrets::set_api_key,
+            commands::secrets::clear_api_key,
+            commands::chat::load_chat_history,
+            commands::chat::send_message,
+            commands::chat::reset_chat_session,
+            commands::context::get_ambient_context_preview,
+            commands::context::read_clipboard_text,
+            commands::context::capture_screenshot,
+            commands::focus::get_focus_state,
+            commands::focus::set_focus_mode,
+            commands::actions::confirm_local_action,
+            commands::actions::reject_local_action,
+            commands::proactive::trigger_proactive_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

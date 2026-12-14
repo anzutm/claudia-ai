@@ -1,73 +1,487 @@
-export type ChatSender = "claudia" | "user";
+import type {
+  ActionExecutionResult,
+  MessageRecord,
+  PendingActionPayload,
+  ReplyPreview,
+} from "../lib/ipc";
+import { renderSafeMessageContent } from "../lib/safe-render";
 
-export interface ChatMessage {
-  sender: ChatSender;
-  text: string;
-  timestamp: string;
+export interface ErrorBannerOptions {
+  canRetry: boolean;
+  showApiKeyButton: boolean;
+}
+
+export interface ChatFeedCallbacks {
+  onReplySelect: (target: ReplyPreview) => void;
+  onRetry: () => void;
+  onOpenApiKey: () => void;
+  onConfirmAction: (actionId: string, alwaysAllow: boolean) => Promise<ActionExecutionResult>;
+  onRejectAction: (actionId: string) => Promise<ActionExecutionResult>;
+}
+
+export interface PendingAttachmentOptions {
+  imageDataUrl?: string | null;
+  attachmentNote?: string | null;
 }
 
 export interface ChatFeedController {
   element: HTMLElement;
-  appendMessage: (sender: ChatSender, text: string, timestamp?: string) => void;
+  setMessages: (messages: MessageRecord[]) => void;
+  appendMessage: (message: MessageRecord, imageDataUrl?: string | null) => HTMLElement;
+  appendActionCard: (action: PendingActionPayload) => void;
+  appendAutoActionNotice: (result: ActionExecutionResult) => void;
+  appendPendingUserMessage: (
+    content: string,
+    replyTarget: ReplyPreview | null,
+    attachments?: PendingAttachmentOptions,
+  ) => HTMLElement;
+  replacePendingMessage: (
+    pendingEl: HTMLElement,
+    saved: MessageRecord,
+    imageDataUrl?: string | null,
+  ) => void;
+  removeElement: (el: HTMLElement) => void;
+  showTyping: () => void;
+  hideTyping: () => void;
+  showError: (message: string, options: ErrorBannerOptions) => void;
+  clearError: () => void;
 }
 
-function formatNowTime(): string {
-  const now = new Date();
-  return now.toLocaleTimeString([], {
+function formatEpochTime(epochMs: number): string {
+  const date = new Date(epochMs);
+  return date.toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
   });
 }
 
-function buildMessageRow(message: ChatMessage): HTMLElement {
-  const row = document.createElement("article");
-  row.className = `message-row ${message.sender === "claudia" ? "is-claudia" : "is-user"}`;
-
-  const senderEl = document.createElement("span");
-  senderEl.className = "message-sender";
-  senderEl.textContent = message.sender === "claudia" ? "Claudia" : "You";
-
-  const bubble = document.createElement("div");
-  bubble.className = "message-bubble";
-  bubble.textContent = message.text;
-
-  const timeEl = document.createElement("span");
-  timeEl.className = "message-time";
-  timeEl.textContent = message.timestamp;
-
-  row.append(senderEl, bubble, timeEl);
-  return row;
+function getMinuteKey(epochMs: number): string {
+  return String(Math.floor(epochMs / 60_000));
 }
 
-export function createChatFeed(initialMessages: ChatMessage[]): ChatFeedController {
+function makeSnippet(text: string): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.length > 80 ? `${compact.slice(0, 80)}…` : compact;
+}
+
+export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController {
   const feed = document.createElement("main");
   feed.className = "chat-feed";
   feed.setAttribute("aria-live", "polite");
 
-  const appendMessage = (sender: ChatSender, text: string, timestamp?: string) => {
-    const row = buildMessageRow({
-      sender,
-      text,
-      timestamp: timestamp ?? formatNowTime(),
-    });
-    feed.append(row);
+  const inner = document.createElement("div");
+  inner.className = "chat-feed-inner";
+
+  const messagesList = document.createElement("div");
+  messagesList.className = "chat-messages";
+
+  const typingRow = document.createElement("div");
+  typingRow.className = "typing-indicator is-hidden";
+  typingRow.innerHTML = `<span class="typing-label">Claudia sedang mengetik</span><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>`;
+
+  const errorBanner = document.createElement("div");
+  errorBanner.className = "chat-error-banner is-hidden";
+
+  inner.append(messagesList, typingRow, errorBanner);
+  feed.append(inner);
+
+  const scrollToBottom = (smooth = true) => {
     feed.scrollTo({
       top: feed.scrollHeight,
-      behavior: "smooth",
+      behavior: smooth ? "smooth" : "auto",
     });
   };
 
-  for (const msg of initialMessages) {
-    feed.append(buildMessageRow(msg));
-  }
+  const buildBubbleItem = (
+    message: MessageRecord,
+    allowReply: boolean,
+    imageDataUrl?: string | null,
+  ): HTMLElement => {
+    const isClaudia = message.role !== "user";
+    const senderLabel = isClaudia ? "Claudia" : "You";
 
-  requestAnimationFrame(() => {
-    feed.scrollTop = feed.scrollHeight;
-  });
+    const item = document.createElement("div");
+    item.className = "message-item";
+    if (message.id) {
+      item.dataset.messageId = message.id;
+    }
+
+    const bubble = document.createElement("div");
+    bubble.className = "message-bubble";
+
+    if (message.reply_to_preview) {
+      const quote = document.createElement("div");
+      quote.className = "message-quote";
+
+      const quoteSender = document.createElement("span");
+      quoteSender.className = "message-quote-sender";
+      quoteSender.textContent = message.reply_to_preview.sender;
+
+      const quoteText = document.createElement("span");
+      quoteText.className = "message-quote-text";
+      quoteText.textContent = message.reply_to_preview.snippet;
+
+      quote.append(quoteSender, quoteText);
+      bubble.append(quote);
+    }
+
+    if (imageDataUrl || message.has_image || message.attachment_note) {
+      const attachBox = document.createElement("div");
+      attachBox.className = "message-attachments";
+
+      if (imageDataUrl) {
+        const img = document.createElement("img");
+        img.className = "message-attachment-thumb";
+        img.src = imageDataUrl;
+        img.alt = "Screenshot terlampir";
+        attachBox.append(img);
+      }
+
+      if (message.attachment_note) {
+        const badge = document.createElement("span");
+        badge.className = "message-attachment-badge";
+        badge.textContent = message.attachment_note;
+        attachBox.append(badge);
+      } else if (message.has_image) {
+        const badge = document.createElement("span");
+        badge.className = "message-attachment-badge";
+        badge.textContent = "Screenshot";
+        attachBox.append(badge);
+      }
+
+      bubble.append(attachBox);
+    }
+
+    if (
+      !(
+        message.content === "[Lampiran]" &&
+        (imageDataUrl || message.has_image || message.attachment_note)
+      )
+    ) {
+      const contentBody = document.createElement("div");
+      contentBody.className = "message-content";
+      renderSafeMessageContent(contentBody, message.content);
+      bubble.append(contentBody);
+    }
+
+    item.append(bubble);
+
+    if (allowReply && message.id) {
+      const replyBtn = document.createElement("button");
+      replyBtn.type = "button";
+      replyBtn.className = "message-reply-btn";
+      replyBtn.textContent = "Reply";
+      replyBtn.title = "Balas pesan ini";
+      replyBtn.setAttribute("aria-label", `Balas pesan dari ${senderLabel}`);
+      replyBtn.addEventListener("click", () => {
+        callbacks.onReplySelect({
+          id: message.id,
+          sender: senderLabel,
+          snippet: makeSnippet(message.content),
+        });
+      });
+      item.append(replyBtn);
+    }
+
+    return item;
+  };
+
+  const createGroupElement = (role: string, createdAt: number): HTMLElement => {
+    const isClaudia = role !== "user";
+    const group = document.createElement("article");
+    group.className = `message-group ${isClaudia ? "is-claudia" : "is-user"}`;
+    group.dataset.role = isClaudia ? "assistant" : "user";
+    group.dataset.minuteKey = getMinuteKey(createdAt);
+
+    if (isClaudia) {
+      const avatar = document.createElement("img");
+      avatar.className = "message-avatar";
+      avatar.src = "/avatar/claudia.jpg";
+      avatar.alt = "Claudia";
+      avatar.addEventListener("error", () => {
+        avatar.classList.add("is-hidden");
+      });
+      group.append(avatar);
+    }
+
+    const body = document.createElement("div");
+    body.className = "message-group-body";
+
+    const header = document.createElement("div");
+    header.className = "message-group-header";
+
+    if (isClaudia) {
+      const sender = document.createElement("span");
+      sender.className = "message-group-sender";
+      sender.textContent = "Claudia";
+
+      const dot = document.createElement("span");
+      dot.className = "message-group-time";
+      dot.textContent = "·";
+      dot.setAttribute("aria-hidden", "true");
+
+      const time = document.createElement("span");
+      time.className = "message-group-time";
+      time.textContent = formatEpochTime(createdAt);
+
+      header.append(sender, dot, time);
+    } else {
+      const time = document.createElement("span");
+      time.className = "message-group-time";
+      time.textContent = formatEpochTime(createdAt);
+      header.append(time);
+    }
+
+    const bubbles = document.createElement("div");
+    bubbles.className = "message-group-bubbles";
+
+    body.append(header, bubbles);
+    group.append(body);
+    return group;
+  };
+
+  const appendToGroupedFeed = (
+    message: MessageRecord,
+    allowReply: boolean,
+    imageDataUrl?: string | null,
+  ): HTMLElement => {
+    const roleKey = message.role !== "user" ? "assistant" : "user";
+    const minuteKey = getMinuteKey(message.created_at);
+    const lastGroup = messagesList.lastElementChild as HTMLElement | null;
+
+    let targetGroup: HTMLElement;
+    if (
+      lastGroup &&
+      lastGroup.dataset.role === roleKey &&
+      lastGroup.dataset.minuteKey === minuteKey
+    ) {
+      targetGroup = lastGroup;
+    } else {
+      targetGroup = createGroupElement(roleKey, message.created_at);
+      messagesList.append(targetGroup);
+    }
+
+    const bubblesContainer = targetGroup.querySelector<HTMLElement>(".message-group-bubbles");
+    const item = buildBubbleItem(message, allowReply, imageDataUrl);
+    bubblesContainer?.append(item);
+    return item;
+  };
 
   return {
     element: feed,
-    appendMessage,
+    setMessages(messages: MessageRecord[]) {
+      messagesList.replaceChildren();
+      for (const msg of messages) {
+        const allowReply = !msg.id.startsWith("welcome-");
+        appendToGroupedFeed(msg, allowReply);
+      }
+      requestAnimationFrame(() => scrollToBottom(false));
+    },
+    appendMessage(message: MessageRecord, imageDataUrl?: string | null) {
+      const allowReply = !message.id.startsWith("welcome-");
+      const item = appendToGroupedFeed(message, allowReply, imageDataUrl);
+      scrollToBottom(true);
+      return item;
+    },
+    appendActionCard(action: PendingActionPayload) {
+      const card = document.createElement("div");
+      card.className = "action-card";
+
+      const top = document.createElement("div");
+      top.className = "action-card-top";
+
+      const badge = document.createElement("span");
+      badge.className = "action-card-badge";
+      badge.textContent = action.label;
+
+      const target = document.createElement("span");
+      target.className = "action-card-target";
+      target.textContent = action.target_summary;
+      target.title = action.target_summary;
+
+      top.append(badge, target);
+
+      const reason = document.createElement("p");
+      reason.className = "action-card-reason";
+      reason.textContent = action.reason;
+
+      const footer = document.createElement("div");
+      footer.className = "action-card-actions";
+
+      const allowBtn = document.createElement("button");
+      allowBtn.type = "button";
+      allowBtn.className = "pill-btn pill-btn-accent";
+      allowBtn.textContent = "Izinkan";
+
+      const alwaysAllowBtn = document.createElement("button");
+      alwaysAllowBtn.type = "button";
+      alwaysAllowBtn.className = "pill-btn pill-btn-mood";
+      alwaysAllowBtn.textContent = "Selalu Izinkan";
+      alwaysAllowBtn.title = "Izinkan jenis aksi ini secara permanen ke depannya";
+
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "pill-btn";
+      rejectBtn.textContent = "Tolak";
+
+      const statusText = document.createElement("span");
+      statusText.className = "action-card-status is-hidden";
+
+      let settled = false;
+      const handleDecision = async (approved: boolean, alwaysAllow: boolean) => {
+        if (settled) return;
+        settled = true;
+        allowBtn.disabled = true;
+        alwaysAllowBtn.disabled = true;
+        rejectBtn.disabled = true;
+
+        try {
+          const result = approved
+            ? await callbacks.onConfirmAction(action.id, alwaysAllow)
+            : await callbacks.onRejectAction(action.id);
+
+          allowBtn.classList.add("is-hidden");
+          alwaysAllowBtn.classList.add("is-hidden");
+          rejectBtn.classList.add("is-hidden");
+
+          const statusLabel =
+            result.status === "executed"
+              ? alwaysAllow
+                ? "Selalu Diizinkan"
+                : "Dijalankan"
+              : result.status === "rejected"
+                ? "Dibatalkan"
+                : "Gagal";
+          statusText.textContent = `${statusLabel}: ${result.message}`;
+          statusText.classList.add(`is-${result.status}`);
+          statusText.classList.remove("is-hidden");
+        } catch (err: unknown) {
+          allowBtn.classList.add("is-hidden");
+          alwaysAllowBtn.classList.add("is-hidden");
+          rejectBtn.classList.add("is-hidden");
+          const msg = err instanceof Error ? err.message : String(err);
+          statusText.textContent = `Gagal: ${msg}`;
+          statusText.classList.add("is-failed");
+          statusText.classList.remove("is-hidden");
+        }
+      };
+
+      allowBtn.addEventListener("click", () => {
+        void handleDecision(true, false);
+      });
+      alwaysAllowBtn.addEventListener("click", () => {
+        void handleDecision(true, true);
+      });
+      rejectBtn.addEventListener("click", () => {
+        void handleDecision(false, false);
+      });
+
+      footer.append(allowBtn, alwaysAllowBtn, rejectBtn, statusText);
+      card.append(top, reason, footer);
+
+      messagesList.append(card);
+      scrollToBottom(true);
+    },
+    appendAutoActionNotice(result: ActionExecutionResult) {
+      const notice = document.createElement("div");
+      notice.className = `auto-action-notice is-${result.status}`;
+      const prefix = result.status === "executed" ? "Otomatis dijalankan" : "Aksi otomatis gagal";
+      notice.textContent = `${prefix}: ${result.message}`;
+      messagesList.append(notice);
+      scrollToBottom(true);
+    },
+    appendPendingUserMessage(
+      content: string,
+      replyTarget: ReplyPreview | null,
+      attachments?: PendingAttachmentOptions,
+    ) {
+      const pending: MessageRecord = {
+        id: "",
+        session_id: "",
+        role: "user",
+        character_id: null,
+        content: content || "[Lampiran]",
+        emotion: null,
+        reply_to_id: replyTarget?.id ?? null,
+        reply_to_preview: replyTarget,
+        has_image: Boolean(attachments?.imageDataUrl),
+        attachment_note: attachments?.attachmentNote ?? null,
+        created_at: Date.now(),
+      };
+      const item = appendToGroupedFeed(pending, false, attachments?.imageDataUrl);
+      item.classList.add("is-pending");
+      scrollToBottom(true);
+      return item;
+    },
+    replacePendingMessage(
+      pendingEl: HTMLElement,
+      saved: MessageRecord,
+      imageDataUrl?: string | null,
+    ) {
+      const realItem = buildBubbleItem(saved, true, imageDataUrl);
+      pendingEl.replaceWith(realItem);
+      scrollToBottom(true);
+    },
+    removeElement(el: HTMLElement) {
+      const group = el.closest<HTMLElement>(".message-group");
+      el.remove();
+      if (group) {
+        const remaining = group.querySelectorAll(".message-item").length;
+        if (remaining === 0) {
+          group.remove();
+        }
+      }
+    },
+    showTyping() {
+      typingRow.classList.remove("is-hidden");
+      scrollToBottom(true);
+    },
+    hideTyping() {
+      typingRow.classList.add("is-hidden");
+    },
+    showError(message: string, options: ErrorBannerOptions) {
+      errorBanner.replaceChildren();
+
+      const msgText = document.createElement("p");
+      msgText.className = "chat-error-text";
+      msgText.textContent = message;
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "chat-error-actions";
+
+      if (options.canRetry) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "pill-btn pill-btn-accent";
+        retryBtn.textContent = "Coba Lagi";
+        retryBtn.addEventListener("click", () => {
+          callbacks.onRetry();
+        });
+        btnRow.append(retryBtn);
+      }
+
+      if (options.showApiKeyButton) {
+        const keyBtn = document.createElement("button");
+        keyBtn.type = "button";
+        keyBtn.className = "pill-btn pill-btn-mood";
+        keyBtn.textContent = "Atur API Key";
+        keyBtn.addEventListener("click", () => {
+          callbacks.onOpenApiKey();
+        });
+        btnRow.append(keyBtn);
+      }
+
+      errorBanner.append(msgText);
+      if (btnRow.childNodes.length > 0) {
+        errorBanner.append(btnRow);
+      }
+      errorBanner.classList.remove("is-hidden");
+      scrollToBottom(true);
+    },
+    clearError() {
+      errorBanner.classList.add("is-hidden");
+      errorBanner.replaceChildren();
+    },
   };
 }

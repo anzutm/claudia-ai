@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::RwLock;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,17 +56,180 @@ impl Default for ProviderConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmConfig {
+    pub provider: String,
+    pub model: String,
+    pub temperature: f32,
+    pub max_history_messages: usize,
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            provider: "gemini".to_string(),
+            model: "gemini-3.8-flash".to_string(),
+            temperature: 0.75,
+            max_history_messages: 24,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextConfig {
+    pub enabled: bool,
+    pub include_mpris: bool,
+    pub include_active_window: bool,
+    pub include_system_stats: bool,
+    pub blocked_window_keywords: Vec<String>,
+    pub max_clipboard_chars: usize,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            include_mpris: true,
+            include_active_window: true,
+            include_system_stats: true,
+            blocked_window_keywords: vec![
+                "incognito".to_string(),
+                "private".to_string(),
+                "password".to_string(),
+                "keepass".to_string(),
+                "bitwarden".to_string(),
+                "wallet".to_string(),
+                "vault".to_string(),
+            ],
+            max_clipboard_chars: 2000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProactiveConfig {
+    pub enabled: bool,
+    pub poll_interval_secs: u64,
+    pub global_cooldown_mins: u64,
+    pub cpu_temp_threshold_c: f32,
+    pub ram_percent_threshold: f32,
+    pub late_night_start_hour: u8,
+    pub late_night_end_hour: u8,
+    pub pause_on_fullscreen: bool,
+    pub desktop_notifications: bool,
+}
+
+impl Default for ProactiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            poll_interval_secs: 60,
+            global_cooldown_mins: 45,
+            cpu_temp_threshold_c: 86.0,
+            ram_percent_threshold: 90.0,
+            late_night_start_hour: 23,
+            late_night_end_hour: 4,
+            pause_on_fullscreen: true,
+            desktop_notifications: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActionsConfig {
+    pub enabled: bool,
+    pub allowed_apps: Vec<String>,
+    pub always_allowed_actions: Vec<String>,
+    pub notes_dir: Option<String>,
+}
+
+impl Default for ActionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_apps: vec![
+                "brave".to_string(),
+                "firefox".to_string(),
+                "kitty".to_string(),
+                "alacritty".to_string(),
+            ],
+            always_allowed_actions: Vec::new(),
+            notes_dir: None,
+        }
+    }
+}
+
+impl ActionsConfig {
+    pub fn is_always_allowed(&self, action_type: &str) -> bool {
+        let needle = action_type.trim().to_ascii_lowercase();
+        self.always_allowed_actions
+            .iter()
+            .any(|item| item.trim().eq_ignore_ascii_case(&needle))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
     pub window: WindowConfig,
     pub appearance: AppearanceConfig,
     pub provider: ProviderConfig,
+    pub llm: LlmConfig,
+    pub context: ContextConfig,
+    pub proactive: ProactiveConfig,
+    pub actions: ActionsConfig,
 }
 
 pub struct ConfigState {
-    pub config: AppConfig,
+    pub config: RwLock<AppConfig>,
     pub path: PathBuf,
+}
+
+impl ConfigState {
+    pub fn new(config: AppConfig, path: PathBuf) -> Self {
+        Self {
+            config: RwLock::new(config),
+            path,
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<AppConfig, String> {
+        self.config
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| "Config state lock poisoned".to_string())
+    }
+
+    pub fn add_always_allowed_action(&self, action_type: &str) -> Result<(), String> {
+        let normalized = action_type.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Ok(());
+        }
+
+        let mut guard = self
+            .config
+            .write()
+            .map_err(|_| "Config state lock poisoned".to_string())?;
+
+        if !guard.actions.is_always_allowed(&normalized) {
+            guard.actions.always_allowed_actions.push(normalized);
+            let serialized = toml::to_string_pretty(&*guard)
+                .map_err(|err| format!("Failed to serialize config: {}", err))?;
+            fs::write(&self.path, serialized).map_err(|err| {
+                format!(
+                    "Failed to save config '{}': {}",
+                    self.path.display(),
+                    err
+                )
+            })?;
+        }
+
+        Ok(())
+    }
 }
 
 pub fn resolve_config_path() -> Result<PathBuf, String> {
@@ -123,8 +287,8 @@ pub fn load_or_create_config() -> Result<(AppConfig, PathBuf), String> {
 }
 
 #[tauri::command]
-pub fn get_config(state: State<'_, ConfigState>) -> AppConfig {
-    state.config.clone()
+pub fn get_config(state: State<'_, ConfigState>) -> Result<AppConfig, String> {
+    state.snapshot()
 }
 
 #[tauri::command]

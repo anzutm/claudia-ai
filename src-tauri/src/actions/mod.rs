@@ -1,0 +1,247 @@
+pub mod validator;
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use uuid::Uuid;
+
+use crate::config::ActionsConfig;
+use crate::focus::{emit_focus_changed, FocusState};
+use crate::llm::ToolRequest;
+use validator::{validate_tool_request, ValidatedAction};
+
+const ACTION_EXPIRY_SECS: i64 = 600;
+const ACTION_CLI_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingActionPayload {
+    pub id: String,
+    pub action: String,
+    pub label: String,
+    pub target_summary: String,
+    pub reason: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionExecutionResult {
+    pub action_id: String,
+    pub status: String,
+    pub message: String,
+}
+
+struct StoredPendingAction {
+    validated: ValidatedAction,
+    expires_at: i64,
+}
+
+pub struct PendingActionStore(Mutex<HashMap<String, StoredPendingAction>>);
+
+impl Default for PendingActionStore {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+impl PendingActionStore {
+    pub fn try_enqueue(
+        &self,
+        req: &ToolRequest,
+        config: &ActionsConfig,
+    ) -> Option<PendingActionPayload> {
+        let validated = match validate_tool_request(req, config) {
+            Ok(action) => action,
+            Err(reason) => {
+                eprintln!("[claudia][actions] rejected unsafe tool_request: {}", reason);
+                return None;
+            }
+        };
+
+        let now = now_epoch_secs();
+        let expires_at = now + ACTION_EXPIRY_SECS;
+        let id = Uuid::new_v4().to_string();
+
+        let payload = PendingActionPayload {
+            id: id.clone(),
+            action: validated.action_type().to_string(),
+            label: validated.action_label().to_string(),
+            target_summary: validated.summary_target(),
+            reason: req.reason.clone(),
+            expires_at,
+        };
+
+        let mut guard = self.0.lock().ok()?;
+        guard.retain(|_, item| item.expires_at > now);
+        guard.insert(
+            id,
+            StoredPendingAction {
+                validated,
+                expires_at,
+            },
+        );
+
+        Some(payload)
+    }
+
+    pub fn take_valid(&self, action_id: &str) -> Result<ValidatedAction, String> {
+        let now = now_epoch_secs();
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "Action store lock poisoned".to_string())?;
+        guard.retain(|_, item| item.expires_at > now);
+
+        let stored = guard
+            .remove(action_id)
+            .ok_or_else(|| "Permintaan aksi sudah kedaluwarsa atau tidak ditemukan.".to_string())?;
+
+        if stored.expires_at <= now {
+            return Err("Permintaan aksi sudah kedaluwarsa.".to_string());
+        }
+
+        Ok(stored.validated)
+    }
+
+    pub fn remove(&self, action_id: &str) -> Result<bool, String> {
+        let now = now_epoch_secs();
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "Action store lock poisoned".to_string())?;
+        guard.retain(|_, item| item.expires_at > now);
+        Ok(guard.remove(action_id).is_some())
+    }
+}
+
+pub async fn execute_validated_action(
+    action: ValidatedAction,
+    app: &AppHandle,
+) -> Result<String, String> {
+    match action {
+        ValidatedAction::OpenUrl { url } => {
+            std::process::Command::new("xdg-open")
+                .arg(&url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|err| format!("Gagal membuka URL lewat xdg-open: {}", err))?;
+            Ok(format!("Tautan dibuka: {}", url))
+        }
+        ValidatedAction::MediaControl { command } => {
+            let mut cmd = Command::new("playerctl");
+            cmd.arg(command.as_playerctl_arg())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+
+            let output = tokio::time::timeout(ACTION_CLI_TIMEOUT, cmd.output())
+                .await
+                .map_err(|_| "Perintah playerctl melebihi batas waktu.".to_string())?
+                .map_err(|err| format!("Gagal menjalankan playerctl: {}", err))?;
+
+            if !output.status.success() {
+                return Err("Tidak ada pemutar media aktif untuk dikontrol.".to_string());
+            }
+            Ok(format!("Kontrol media '{}' dijalankan.", command.label()))
+        }
+        ValidatedAction::CopyToClipboard { text } => {
+            let mut cmd = Command::new("wl-copy");
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|err| format!("Gagal menjalankan wl-copy: {}", err))?;
+
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(text.as_bytes())
+                    .await
+                    .map_err(|err| format!("Gagal menulis teks ke wl-copy: {}", err))?;
+            }
+
+            let status = tokio::time::timeout(ACTION_CLI_TIMEOUT, child.wait())
+                .await
+                .map_err(|_| "Penyalinan clipboard melebihi batas waktu.".to_string())?
+                .map_err(|err| format!("Gagal menyelesaikan wl-copy: {}", err))?;
+
+            if !status.success() {
+                return Err("Gagal menyalin teks ke clipboard.".to_string());
+            }
+            Ok(format!("Tersalin ke clipboard ({} karakter).", text.chars().count()))
+        }
+        ValidatedAction::SetFocusMode {
+            enabled,
+            duration_mins,
+        } => {
+            let focus_state = app
+                .try_state::<FocusState>()
+                .ok_or_else(|| "Focus state tidak tersedia.".to_string())?;
+            let snapshot = focus_state.set_mode(enabled, duration_mins)?;
+            emit_focus_changed(app, &snapshot);
+
+            if snapshot.enabled {
+                match duration_mins {
+                    Some(m) => Ok(format!("Mode Fokus aktif selama {} menit.", m)),
+                    None => Ok("Mode Fokus diaktifkan.".to_string()),
+                }
+            } else {
+                Ok("Mode Fokus dimatikan.".to_string())
+            }
+        }
+        ValidatedAction::CreateNote {
+            filename,
+            content,
+            notes_dir,
+        } => {
+            fs::create_dir_all(&notes_dir).map_err(|err| {
+                format!(
+                    "Gagal membuat direktori catatan '{}': {}",
+                    notes_dir.display(),
+                    err
+                )
+            })?;
+
+            let target_path = notes_dir.join(&filename);
+            if target_path.parent() != Some(notes_dir.as_path()) {
+                return Err("Path catatan tidak valid.".to_string());
+            }
+
+            fs::write(&target_path, content).map_err(|err| {
+                format!(
+                    "Gagal menyimpan catatan '{}': {}",
+                    target_path.display(),
+                    err
+                )
+            })?;
+
+            Ok(format!("Catatan disimpan: {}", target_path.display()))
+        }
+        ValidatedAction::LaunchApp { executable } => {
+            std::process::Command::new(&executable)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|err| format!("Gagal membuka aplikasi '{}': {}", executable, err))?;
+            Ok(format!("Aplikasi '{}' dijalankan.", executable))
+        }
+    }
+}

@@ -1,32 +1,42 @@
 :root {
-  --window-opacity: 0.86;
+  /* Core Surfaces */
+  --bg-main: #131318;
+  --bg-sidebar: #1a1a22;
+  --bg-card: #22222c;
+  --bubble-claudia: #24242f;
+  --bg-input: #1f1f29;
 
-  /* Claudia (Dia Viekone) Dark Frosted Glass Palette */
-  --bg-glass: rgba(14, 18, 28, var(--window-opacity));
-  --bg-surface: rgba(24, 31, 46, 0.62);
-  --bg-surface-elevated: rgba(31, 40, 58, 0.72);
-  --bg-bubble-claudia: rgba(26, 34, 52, 0.78);
-  --bg-bubble-user: rgba(124, 196, 250, 0.16);
+  /* Borders & Dividers */
+  --border-input: #3a3a4a;
+  --border-divider: #2a2a35;
 
-  --border-subtle: rgba(238, 243, 251, 0.12);
-  --border-ice: rgba(124, 196, 250, 0.34);
-  --border-gold: rgba(232, 197, 110, 0.38);
+  /* Typography Colors */
+  --text-primary: #eeedf3;
+  --text-secondary: #a5a4b3;
 
-  --text-primary: #eef3fb;
-  --text-secondary: rgba(238, 243, 251, 0.72);
-  --text-muted: rgba(238, 243, 251, 0.48);
+  /* Brand & Status Accents */
+  --accent: #a9b8ff;
+  --accent-text: #15162a;
+  --online-text: #6fe3c8;
+  --online-bg: #17302c;
+  --mood-text: #f2c66d;
+  --mood-bg: #342b18;
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.14);
+  --danger-border: rgba(248, 113, 113, 0.42);
 
-  --accent-ice: #7cc4fa;
-  --accent-gold: #e8c56e;
-
-  --radius-window: 16px;
-  --radius-card: 12px;
-  --radius-bubble: 14px;
+  /* Radii & Spacing */
+  --radius-window: 14px;
+  --radius-card: 14px;
+  --radius-input: 16px;
+  --radius-bubble: 18px;
   --radius-pill: 999px;
 
-  --font-sans: "Inter", "Noto Sans", system-ui, -apple-system, BlinkMacSystemFont,
+  /* Fonts */
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo,
+    monospace;
 
-  --blur-glass: blur(18px) saturate(130%);
   --transition-fast: 150ms ease;
 }

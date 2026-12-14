@@ -17,10 +17,183 @@ export interface ProviderConfig {
   model: string;
 }
 
+export interface LlmConfig {
+  provider: string;
+  model: string;
+  temperature: number;
+  max_history_messages: number;
+}
+
+export interface ContextConfig {
+  enabled: boolean;
+  include_mpris: boolean;
+  include_active_window: boolean;
+  include_system_stats: boolean;
+  blocked_window_keywords: string[];
+  max_clipboard_chars: number;
+}
+
+export interface ProactiveConfig {
+  enabled: boolean;
+  poll_interval_secs: number;
+  global_cooldown_mins: number;
+  cpu_temp_threshold_c: number;
+  ram_percent_threshold: number;
+  late_night_start_hour: number;
+  late_night_end_hour: number;
+  pause_on_fullscreen: boolean;
+  desktop_notifications: boolean;
+}
+
+export interface ActionsConfig {
+  enabled: boolean;
+  allowed_apps: string[];
+  always_allowed_actions: string[];
+  notes_dir: string | null;
+}
+
 export interface AppConfig {
   window: WindowConfig;
   appearance: AppearanceConfig;
   provider: ProviderConfig;
+  llm: LlmConfig;
+  context: ContextConfig;
+  proactive: ProactiveConfig;
+  actions: ActionsConfig;
+}
+
+export interface ApiKeyStatus {
+  has_api_key: boolean;
+  source: "env" | "file" | "none" | string;
+  masked_preview: string | null;
+}
+
+export interface ReplyPreview {
+  id: string;
+  sender: string;
+  snippet: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant" | string;
+  character_id: string | null;
+  content: string;
+  emotion: string | null;
+  reply_to_id: string | null;
+  reply_to_preview: ReplyPreview | null;
+  has_image: boolean;
+  attachment_note: string | null;
+  created_at: number;
+}
+
+export interface ChatHistoryPayload {
+  session_id: string;
+  title: string;
+  messages: MessageRecord[];
+  welcome_message: string;
+}
+
+export interface PendingActionPayload {
+  id: string;
+  action: string;
+  label: string;
+  target_summary: string;
+  reason: string;
+  expires_at: number;
+}
+
+export interface ActionExecutionResult {
+  action_id: string;
+  status: "executed" | "rejected" | "failed" | string;
+  message: string;
+}
+
+export interface SendMessagePayload {
+  session_id: string;
+  user_message: MessageRecord;
+  assistant_messages: MessageRecord[];
+  emotion: string;
+  pending_action: PendingActionPayload | null;
+  auto_executed_action: ActionExecutionResult | null;
+}
+
+export interface FocusSnapshot {
+  enabled: boolean;
+  until_timestamp: number | null;
+  remaining_secs: number | null;
+}
+
+export interface ProactiveMessageEvent {
+  session_id: string;
+  messages: MessageRecord[];
+  emotion: string;
+  trigger_kind: string;
+}
+
+export interface MprisContext {
+  status: string;
+  player: string;
+  artist: string;
+  title: string;
+}
+
+export interface ActiveWindowContext {
+  class: string;
+  title: string;
+  redacted: boolean;
+}
+
+export interface SystemStatsContext {
+  ram_used_gib: number | null;
+  ram_total_gib: number | null;
+  ram_used_percent: number | null;
+  cpu_temp_c: number | null;
+  gpu_temp_c: number | null;
+}
+
+export interface LinuxContextSnapshot {
+  mpris: MprisContext | null;
+  active_window: ActiveWindowContext | null;
+  system: SystemStatsContext | null;
+}
+
+export interface AmbientContextPreview {
+  enabled: boolean;
+  mpris_summary: string | null;
+  window_summary: string | null;
+  system_summary: string | null;
+  snapshot: LinuxContextSnapshot;
+}
+
+export interface ClipboardPayload {
+  text: string;
+  char_count: number;
+  truncated: boolean;
+}
+
+export interface ScreenshotCapture {
+  data_base64: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  size_bytes: number;
+}
+
+export interface ImageAttachmentInput {
+  data_base64: string;
+  mime_type: string;
+  width?: number;
+  height?: number;
+}
+
+export interface SendMessageOptions {
+  content: string;
+  replyToId?: string | null;
+  includeAmbientContext?: boolean;
+  clipboardText?: string | null;
+  image?: ImageAttachmentInput | null;
 }
 
 export async function getConfig(): Promise<AppConfig> {
@@ -41,4 +214,82 @@ export async function hideWindow(): Promise<void> {
 
 export async function showWindow(): Promise<void> {
   return invoke<void>("show_window");
+}
+
+export async function getApiKeyStatus(): Promise<ApiKeyStatus> {
+  return invoke<ApiKeyStatus>("get_api_key_status");
+}
+
+export async function setApiKey(apiKey: string): Promise<ApiKeyStatus> {
+  return invoke<ApiKeyStatus>("set_api_key", { apiKey });
+}
+
+export async function clearApiKey(): Promise<ApiKeyStatus> {
+  return invoke<ApiKeyStatus>("clear_api_key");
+}
+
+export async function loadChatHistory(limit?: number): Promise<ChatHistoryPayload> {
+  return invoke<ChatHistoryPayload>("load_chat_history", { limit });
+}
+
+export async function sendMessage(options: SendMessageOptions): Promise<SendMessagePayload> {
+  return invoke<SendMessagePayload>("send_message", {
+    content: options.content,
+    replyToId: options.replyToId ?? null,
+    includeAmbientContext: options.includeAmbientContext ?? null,
+    clipboardText: options.clipboardText ?? null,
+    image: options.image ?? null,
+  });
+}
+
+export async function resetChatSession(): Promise<ChatHistoryPayload> {
+  return invoke<ChatHistoryPayload>("reset_chat_session");
+}
+
+export async function getAmbientContextPreview(): Promise<AmbientContextPreview> {
+  return invoke<AmbientContextPreview>("get_ambient_context_preview");
+}
+
+export async function readClipboardText(): Promise<ClipboardPayload> {
+  return invoke<ClipboardPayload>("read_clipboard_text");
+}
+
+export async function captureScreenshot(
+  mode: "region" | "screen",
+): Promise<ScreenshotCapture | null> {
+  return invoke<ScreenshotCapture | null>("capture_screenshot", { mode });
+}
+
+export async function getFocusState(): Promise<FocusSnapshot> {
+  return invoke<FocusSnapshot>("get_focus_state");
+}
+
+export async function setFocusMode(
+  enabled: boolean,
+  durationMins?: number | null,
+): Promise<FocusSnapshot> {
+  return invoke<FocusSnapshot>("set_focus_mode", {
+    enabled,
+    durationMins: durationMins ?? null,
+  });
+}
+
+export async function confirmLocalAction(
+  actionId: string,
+  alwaysAllow = false,
+): Promise<ActionExecutionResult> {
+  return invoke<ActionExecutionResult>("confirm_local_action", {
+    actionId,
+    alwaysAllow,
+  });
+}
+
+export async function rejectLocalAction(actionId: string): Promise<ActionExecutionResult> {
+  return invoke<ActionExecutionResult>("reject_local_action", { actionId });
+}
+
+export async function triggerProactiveTest(
+  kind: "high_thermal_or_ram" | "late_night_care" | "gentle_checkin",
+): Promise<ProactiveMessageEvent> {
+  return invoke<ProactiveMessageEvent>("trigger_proactive_test", { kind });
 }

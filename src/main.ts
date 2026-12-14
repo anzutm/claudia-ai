@@ -1,53 +1,419 @@
-import { createChatFeed, type ChatMessage } from "./components/chat-feed";
-import { createComposer } from "./components/composer";
+import { listen } from "@tauri-apps/api/event";
+import { createApiKeyModal } from "./components/api-key-modal";
+import { createChatFeed } from "./components/chat-feed";
+import { createComposer, type ComposerSubmitPayload } from "./components/composer";
 import { createHeader } from "./components/header";
-import { createSpriteStage } from "./components/sprite-stage";
-import { getConfig, getConfigPath, hideWindow } from "./lib/ipc";
+import { createSidebar } from "./components/sidebar";
+import { BubbleQueue } from "./lib/bubble-queue";
+import {
+  captureScreenshot,
+  clearApiKey,
+  confirmLocalAction,
+  getAmbientContextPreview,
+  getApiKeyStatus,
+  getConfig,
+  getConfigPath,
+  getFocusState,
+  hideWindow,
+  loadChatHistory,
+  readClipboardText,
+  rejectLocalAction,
+  resetChatSession,
+  sendMessage,
+  setApiKey,
+  setFocusMode,
+  type ApiKeyStatus,
+  type FocusSnapshot,
+  type MessageRecord,
+  type ProactiveMessageEvent,
+} from "./lib/ipc";
 
-const DUMMY_MESSAGES: ChatMessage[] = [
-  {
-    sender: "claudia",
-    text: "Overlay siap. Aku standby di sudut desktop-mu.",
-    timestamp: "20:40",
-  },
-  {
-    sender: "user",
-    text: "Halo Claudia, cek fondasi M0 dulu ya.",
-    timestamp: "20:41",
-  },
-  {
-    sender: "claudia",
-    text: "Siap. Tray, close-to-tray, dan config lokal berjalan di M0.",
-    timestamp: "20:41",
-  },
-];
+function createWelcomeMessage(sessionId: string, content: string): MessageRecord {
+  return {
+    id: `welcome-${Date.now()}`,
+    session_id: sessionId,
+    role: "assistant",
+    character_id: "claudia",
+    content,
+    emotion: "happy",
+    reply_to_id: null,
+    reply_to_preview: null,
+    has_image: false,
+    attachment_note: null,
+    created_at: Date.now(),
+  };
+}
 
-function applyOpacity(opacity: number): void {
-  const clamped = Math.min(0.98, Math.max(0.65, opacity));
-  document.documentElement.style.setProperty("--window-opacity", clamped.toFixed(2));
+function isApiKeyError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes("api key") || lower.includes("kunci");
+}
+
+function buildPendingNote(payload: ComposerSubmitPayload): string | null {
+  const notes: string[] = [];
+  if (payload.screenshot) {
+    notes.push(`Screenshot ${payload.screenshot.width}×${payload.screenshot.height}`);
+  }
+  if (payload.clipboard) {
+    notes.push(`Clipboard (${payload.clipboard.char_count} kar)`);
+  }
+  return notes.length > 0 ? notes.join(" · ") : null;
 }
 
 async function bootstrap(): Promise<void> {
   const root = document.querySelector<HTMLElement>("#app");
   if (!root) return;
 
-  const header = createHeader(() => {
-    void hideWindow();
-  });
-  const spriteStage = createSpriteStage("neutral");
-  const chatFeed = createChatFeed(DUMMY_MESSAGES);
-  const composer = createComposer((text) => {
-    chatFeed.appendMessage("user", text);
+  let currentKeyStatus: ApiKeyStatus = {
+    has_api_key: false,
+    source: "none",
+    masked_preview: null,
+  };
+  let currentFocusState: FocusSnapshot = {
+    enabled: false,
+    until_timestamp: null,
+    remaining_secs: null,
+  };
+  let activeSessionId: string | null = null;
+  let lastFailedSubmit: ComposerSubmitPayload | null = null;
+  let isBusy = false;
+
+  const sidebarBackdrop = document.createElement("div");
+  sidebarBackdrop.className = "sidebar-backdrop is-hidden";
+
+  const closeMobileSidebar = () => {
+    root.classList.remove("is-sidebar-open");
+    sidebarBackdrop.classList.add("is-hidden");
+  };
+
+  const toggleMobileSidebar = () => {
+    const nextOpen = !root.classList.contains("is-sidebar-open");
+    root.classList.toggle("is-sidebar-open", nextOpen);
+    sidebarBackdrop.classList.toggle("is-hidden", !nextOpen);
+  };
+
+  sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && root.classList.contains("is-sidebar-open")) {
+      closeMobileSidebar();
+    }
   });
 
-  root.append(header.element, spriteStage.element, chatFeed.element, composer.element);
+  let sidebarController: ReturnType<typeof createSidebar>;
+  let headerController: ReturnType<typeof createHeader>;
+  let chatFeedController: ReturnType<typeof createChatFeed>;
+  let composerController: ReturnType<typeof createComposer>;
+  let apiKeyModalController: ReturnType<typeof createApiKeyModal>;
+
+  const bubbleQueue = new BubbleQueue({
+    onShowTyping: () => chatFeedController.showTyping(),
+    onHideTyping: () => chatFeedController.hideTyping(),
+    onAppendMessage: (msg) => chatFeedController.appendMessage(msg),
+    onEmotionChange: (emotion) => sidebarController.setExpression(emotion),
+  });
+
+  const applyFocusSnapshot = (snapshot: FocusSnapshot) => {
+    currentFocusState = snapshot;
+    headerController.setFocusState(snapshot);
+  };
+
+  const refreshContextPreview = async () => {
+    if (!sidebarController.isContextEnabled()) return;
+    sidebarController.setContextLoading(true);
+    try {
+      const preview = await getAmbientContextPreview();
+      sidebarController.updateContextPreview(preview);
+    } catch {
+      // Keep UI resilient if context preview fails.
+    } finally {
+      sidebarController.setContextLoading(false);
+    }
+  };
+
+  const setBusyState = (busy: boolean) => {
+    isBusy = busy;
+    headerController.setBusy(busy);
+    composerController.setBusy(busy);
+  };
+
+  const handleSend = async (payload: ComposerSubmitPayload) => {
+    if (isBusy) return;
+    chatFeedController.clearError();
+    lastFailedSubmit = null;
+    setBusyState(true);
+
+    const imageDataUrl = payload.screenshot
+      ? `data:${payload.screenshot.mime_type};base64,${payload.screenshot.data_base64}`
+      : null;
+
+    const pendingEl = chatFeedController.appendPendingUserMessage(
+      payload.text,
+      payload.replyTo,
+      {
+        imageDataUrl,
+        attachmentNote: buildPendingNote(payload),
+      },
+    );
+    chatFeedController.showTyping();
+
+    try {
+      const response = await sendMessage({
+        content: payload.text,
+        replyToId: payload.replyTo?.id ?? null,
+        includeAmbientContext: sidebarController.isContextEnabled(),
+        clipboardText: payload.clipboard?.text ?? null,
+        image: payload.screenshot
+          ? {
+              data_base64: payload.screenshot.data_base64,
+              mime_type: payload.screenshot.mime_type,
+              width: payload.screenshot.width,
+              height: payload.screenshot.height,
+            }
+          : null,
+      });
+
+      activeSessionId = response.session_id;
+      chatFeedController.replacePendingMessage(pendingEl, response.user_message, imageDataUrl);
+      await bubbleQueue.play(response.assistant_messages, response.emotion);
+      if (response.auto_executed_action) {
+        chatFeedController.appendAutoActionNotice(response.auto_executed_action);
+      } else if (response.pending_action) {
+        chatFeedController.appendActionCard(response.pending_action);
+      }
+      void refreshContextPreview();
+    } catch (err: unknown) {
+      chatFeedController.hideTyping();
+      chatFeedController.removeElement(pendingEl);
+      lastFailedSubmit = payload;
+
+      const message = err instanceof Error ? err.message : String(err);
+      chatFeedController.showError(message, {
+        canRetry: true,
+        showApiKeyButton: isApiKeyError(message),
+      });
+    } finally {
+      setBusyState(false);
+    }
+  };
+
+  const handleResetSession = async () => {
+    if (isBusy) return;
+    bubbleQueue.cancel();
+    chatFeedController.clearError();
+    composerController.setReplyTarget(null);
+    lastFailedSubmit = null;
+
+    try {
+      const nextSession = await resetChatSession();
+      activeSessionId = nextSession.session_id;
+      sidebarController.setExpression("happy");
+      chatFeedController.setMessages([
+        createWelcomeMessage(nextSession.session_id, nextSession.welcome_message),
+      ]);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      chatFeedController.showError(message, {
+        canRetry: false,
+        showApiKeyButton: false,
+      });
+    }
+  };
+
+  const handleToggleFocus = async (indefinite: boolean) => {
+    const nextEnabled = !currentFocusState.enabled;
+    const durationMins = nextEnabled && !indefinite ? 25 : null;
+    try {
+      const nextState = await setFocusMode(nextEnabled, durationMins);
+      applyFocusSnapshot(nextState);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      chatFeedController.showError(message, {
+        canRetry: false,
+        showApiKeyButton: false,
+      });
+    }
+  };
+
+  sidebarController = createSidebar({
+    onRefreshContext: () => {
+      void refreshContextPreview();
+    },
+    onToggleContext: (enabled) => {
+      if (enabled) {
+        void refreshContextPreview();
+      }
+    },
+  });
+
+  headerController = createHeader({
+    onToggleSidebar: toggleMobileSidebar,
+    onToggleFocus: (indefinite) => {
+      void handleToggleFocus(indefinite);
+    },
+    onResetSession: () => {
+      void handleResetSession();
+    },
+    onOpenApiKey: () => {
+      void getApiKeyStatus()
+        .then((status) => {
+          currentKeyStatus = status;
+          headerController.setApiKeyConfigured(status.has_api_key);
+          apiKeyModalController.open(status);
+        })
+        .catch(() => {
+          apiKeyModalController.open(currentKeyStatus);
+        });
+    },
+    onHide: () => {
+      void hideWindow();
+    },
+  });
+
+  chatFeedController = createChatFeed({
+    onReplySelect: (target) => composerController.setReplyTarget(target),
+    onRetry: () => {
+      if (lastFailedSubmit && !isBusy) {
+        void handleSend(lastFailedSubmit);
+      }
+    },
+    onOpenApiKey: () => {
+      apiKeyModalController.open(currentKeyStatus);
+    },
+    onConfirmAction: (actionId, alwaysAllow) => confirmLocalAction(actionId, alwaysAllow),
+    onRejectAction: (actionId) => rejectLocalAction(actionId),
+  });
+
+  composerController = createComposer({
+    onSend: (payload) => {
+      void handleSend(payload);
+    },
+    onAttachClipboard: async () => {
+      chatFeedController.clearError();
+      try {
+        return await readClipboardText();
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        chatFeedController.showError(message, {
+          canRetry: false,
+          showApiKeyButton: false,
+        });
+        return null;
+      }
+    },
+    onCaptureScreenshot: async (mode) => {
+      chatFeedController.clearError();
+      try {
+        return await captureScreenshot(mode);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        chatFeedController.showError(message, {
+          canRetry: false,
+          showApiKeyButton: false,
+        });
+        return null;
+      }
+    },
+  });
+
+  apiKeyModalController = createApiKeyModal({
+    onSave: (key) => setApiKey(key),
+    onClear: () => clearApiKey(),
+    onStatusUpdated: (status) => {
+      currentKeyStatus = status;
+      headerController.setApiKeyConfigured(status.has_api_key);
+      if (status.has_api_key) {
+        chatFeedController.clearError();
+      }
+    },
+  });
+
+  const chatColumn = document.createElement("div");
+  chatColumn.className = "chat-column";
+  chatColumn.append(
+    headerController.element,
+    chatFeedController.element,
+    composerController.element,
+  );
+
+  root.append(
+    sidebarController.element,
+    sidebarBackdrop,
+    chatColumn,
+    apiKeyModalController.element,
+  );
+
+  void listen<FocusSnapshot>("claudia://focus-changed", (event) => {
+    applyFocusSnapshot(event.payload);
+  });
+
+  void listen<ProactiveMessageEvent>("claudia://proactive-message", (event) => {
+    const payload = event.payload;
+    if (activeSessionId && payload.session_id !== activeSessionId) {
+      return;
+    }
+    if (!isBusy) {
+      void bubbleQueue.play(payload.messages, payload.emotion);
+    } else {
+      for (const msg of payload.messages) {
+        chatFeedController.appendMessage(msg);
+      }
+      sidebarController.setExpression(payload.emotion);
+    }
+  });
+
+  window.setInterval(() => {
+    if (currentFocusState.enabled && currentFocusState.until_timestamp !== null) {
+      void getFocusState()
+        .then((snapshot) => applyFocusSnapshot(snapshot))
+        .catch(() => undefined);
+    }
+  }, 30_000);
 
   try {
-    const [config, configPath] = await Promise.all([getConfig(), getConfigPath()]);
-    applyOpacity(config.appearance.opacity);
-    header.setSubtitle(`Online · ${config.provider.active} · config ready`, configPath);
-  } catch {
-    header.setSubtitle("Online · local shell");
+    const [config, configPath, keyStatus, focusSnapshot, history] = await Promise.all([
+      getConfig(),
+      getConfigPath(),
+      getApiKeyStatus(),
+      getFocusState(),
+      loadChatHistory(50),
+    ]);
+
+    activeSessionId = history.session_id;
+    applyFocusSnapshot(focusSnapshot);
+
+    sidebarController.setModelName(config.llm.model, `Config: ${configPath}`);
+    sidebarController.setContextEnabled(config.context.enabled);
+    if (config.context.enabled) {
+      void refreshContextPreview();
+    }
+
+    currentKeyStatus = keyStatus;
+    headerController.setApiKeyConfigured(keyStatus.has_api_key);
+
+    if (history.messages.length === 0) {
+      chatFeedController.setMessages([
+        createWelcomeMessage(history.session_id, history.welcome_message),
+      ]);
+      sidebarController.setExpression("happy");
+    } else {
+      chatFeedController.setMessages(history.messages);
+      const lastAssistant = [...history.messages]
+        .reverse()
+        .find((m) => m.role === "assistant" && m.emotion);
+      sidebarController.setExpression(lastAssistant?.emotion ?? "neutral");
+    }
+
+    if (!keyStatus.has_api_key) {
+      apiKeyModalController.open(keyStatus);
+    } else {
+      composerController.focus();
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    chatFeedController.showError(`Gagal memuat sesi awal: ${message}`, {
+      canRetry: false,
+      showApiKeyButton: true,
+    });
   }
 }
 
