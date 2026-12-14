@@ -1,33 +1,33 @@
 # Claudia
 
-Pendamping desktop Linux (*frosted glass*) berbasis **Tauri v2 + Rust + Vanilla TypeScript + Vite** dengan gaya percakapan ala LINE, konteks desktop Linux read-only, proactive companion, memori jangka panjang lokal, stiker ekspresif, dan multi-provider LLM.
+A frosted-glass Linux desktop AI companion built with **Tauri v2 + Rust + Vanilla TypeScript + Vite**, featuring LINE-style multi-bubble chat, read-only Linux desktop context awareness, proactive check-ins, local long-term memory, expressive stickers, and multi-provider LLM support.
 
-> **Status:** Pengembangan aktif (Milestone M0–M4 selesai; M5 dalam tahap berikutnya).
+> **Status:** Active development (Milestones M0–M4 completed; M5 up next).
 
 ![Claudia Preview](docs/assets/claudia-preview.png)
 
 ---
 
-## Fitur Utama Saat Ini (M0–M4)
+## Key Features (M0–M4)
 
-- **Overlay & System Tray (M0):** Jendela frameless transparan dengan integrasi System Tray (`Show / Hide Claudia`, `Toggle Focus Mode`, `Quit`) dan *close-to-tray*.
-- **Chat Engine & Persona (M1):** Mesin chat *provider-agnostic* (default Gemini API Free Tier), riwayat persisten di SQLite (`~/.local/share/claudia/claudia.db`), multi-bubble ala LINE, *quote-reply*, serta rendering markdown/kode aman.
-- **Konteks Linux Read-Only & Multimodal (M2):** Pembacaan status media MPRIS (`playerctl`), jendela aktif Hyprland (`hyprctl` dengan filter privasi kata kunci sensitif), statistik RAM/suhu (`/proc/meminfo` & `sensors`), lampiran clipboard opt-in (`wl-paste`), dan screenshot area/layar (`slurp` + `grim`).
-- **Proactive Watcher, Focus Mode & Aksi Lokal (M3):** Evaluasi lokal hemat kuota (suhu/RAM tinggi, pengingat begadang, sapaan ringan), Mode Fokus dengan timer opsional, serta eksekusi aksi lokal aman (*open URL*, *media control*, *clipboard*, *focus mode*, *timer*, *create note*, *launch allowlisted app*) dengan konfirmasi eksplisit (**Izinkan** / **Selalu Izinkan** / **Tolak**).
-- **Memori, Stiker & Multi-Provider (M4):** Long-Term Memory di SQLite (`memories` + ekstraksi berkala & modal kelola memori), stiker chibi ekspresif, serta switcher UI antara **Gemini** dan **OpenAI-Compatible / Ollama** lokal.
+- **Overlay & System Tray (M0):** Transparent frameless window with System Tray integration (`Show / Hide Claudia`, `Toggle Focus Mode`, `Quit`) and close-to-tray behavior.
+- **Chat Engine & Persona (M1):** Provider-agnostic chat engine (defaults to Gemini API Free Tier), persistent SQLite history (`~/.local/share/claudia/claudia.db`), LINE-style multi-bubble replies, quote-reply, and XSS-safe markdown/code rendering.
+- **Read-Only Linux Context & Multimodal (M2):** Reads MPRIS media status (`playerctl`), Hyprland active window (`hyprctl` with sensitive keyword privacy filtering), RAM/thermal stats (`/proc/meminfo` & `sensors`), opt-in clipboard attachment (`wl-paste`), and region/screen screenshots (`slurp` + `grim`).
+- **Proactive Watcher, Focus Mode & Local Actions (M3):** Quota-friendly local evaluation (high thermals/RAM, late-night care, gentle check-ins), Focus Mode with optional timer, and safe allowlisted local actions (*open URL*, *media control*, *clipboard*, *focus mode*, *timer*, *create note*, *launch allowlisted app*) with explicit user confirmation (**Allow** / **Always Allow** / **Reject**).
+- **Memory, Stickers & Multi-Provider (M4):** SQLite long-term memory (`memories` table with periodic extraction & management modal), expressive chibi stickers, and a UI switcher between **Gemini** and local **OpenAI-Compatible / Ollama** endpoints.
 
 ---
 
-## Menjalankan Secara Live (Development)
+## Running Live (Development)
 
-Pastikan dependensi sistem Tauri v2 & utilitas Linux Wayland (`playerctl`, `hyprctl`, `wl-clipboard`, `grim`, `slurp`, `libnotify`, `lm_sensors`) sudah terpasang.
+Make sure Tauri v2 system dependencies and Linux Wayland utilities (`playerctl`, `hyprctl`, `wl-clipboard`, `grim`, `slurp`, `libnotify`, `lm_sensors`) are installed.
 
 ```bash
 npm install
 npm run tauri dev
 ```
 
-Jika environment Wayland/GPU tertentu mengalami kendala DMA-BUF pada WebKitGTK:
+If your Wayland/GPU environment encounters WebKitGTK DMA-BUF issues:
 
 ```bash
 npm run dev:linux
@@ -35,16 +35,16 @@ npm run dev:linux
 
 ---
 
-## Konfigurasi Lokal (Di Luar Repositori)
+## Local Configuration (Outside Repository)
 
-- **Konfigurasi:** `~/.config/claudia/config.toml` (auto-create saat startup)
-- **Profil Persona:** `~/.config/claudia/profile.toml` (nama panggilan, bio, gaya bicara)
-- **API Key / Secrets:** `~/.config/claudia/secrets.toml` (permission `0600`, atau via env `CLAUDIA_GEMINI_API_KEY` / `CLAUDIA_OPENAI_API_KEY`)
-- **Database & Catatan:** `~/.local/share/claudia/claudia.db` dan `~/.local/share/claudia/notes/`
+- **Config:** `~/.config/claudia/config.toml` (auto-created on startup)
+- **Persona Profile:** `~/.config/claudia/profile.toml` (nickname, bio, speaking style)
+- **API Keys / Secrets:** `~/.config/claudia/secrets.toml` (`0600` permissions, or via `CLAUDIA_GEMINI_API_KEY` / `CLAUDIA_OPENAI_API_KEY` env vars)
+- **Database & Notes:** `~/.local/share/claudia/claudia.db` and `~/.local/share/claudia/notes/`
 
 ---
 
-## Verifikasi Kode
+## Code Verification
 
 ```bash
 npx tsc --noEmit
