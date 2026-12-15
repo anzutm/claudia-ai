@@ -1,4 +1,4 @@
-# Claudia — Manual Feature Testing Checklist (M0–M7)
+# Claudia — Manual Feature Testing Checklist (M0–M10)
 
 Gunakan daftar ini untuk menguji seluruh fitur **Claudia** secara mandiri setelah build atau saat menjalankan mode live development.
 
@@ -11,7 +11,8 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 - [ ] `npx tsc --noEmit` — bebas error TypeScript.
 - [ ] `npm run build` — bundle Vite sukses (`dist/`).
 - [ ] `cargo check --manifest-path src-tauri/Cargo.toml` — bebas warning & error.
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` — seluruh 59 unit test lulus.
+- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` — seluruh tes lulus.
+- [ ] `git diff --check` — cek whitespace.
 - [ ] Jalankan aplikasi live: `npm run tauri dev` (atau `npm run dev:linux`).
 
 ---
@@ -22,19 +23,19 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 - [ ] **Drag Region:** Geser jendela dengan men-drag area header atau profil sidebar kiri.
 - [ ] **Minimize & Close-to-Tray:** Klik tombol minimize (`-`) di pojok kanan atas atau tombol close window → jendela bersembunyi ke System Tray tanpa mematikan aplikasi.
 - [ ] **Tray Menu:** Klik kanan ikon tray Claudia → uji **Show / Hide Claudia**, **Toggle Focus Mode**, dan **Quit**.
-- [ ] **File Konfigurasi Lokal:** Pastikan `~/.config/claudia/config.toml`, `~/.config/claudia/secrets.toml` (permission `0600`), `~/.config/claudia/profile.toml`, dan `~/.local/share/claudia/claudia.db` otomatis dibuat.
+- [ ] **File Konfigurasi Lokal:** Pastikan `~/.config/claudia/config.toml`, `~/.config/claudia/profile.toml`, dan `~/.local/share/claudia/claudia.db` dibuat saat startup. Setelah menyimpan API key, cek `~/.config/claudia/secrets.toml` berizin `0600`.
 
 ---
 
 ## 2. Core Chat, Persona, Multi-Bubble & Audio SFX (M1 / M4.5)
 
-- [ ] **API Key Setup:** Klik ikon kunci di header → masukkan Gemini API Key → simpan → pastikan dot peringatan kuning hilang dan key tidak pernah tampil utuh (hanya masked preview).
+- [ ] **API Key Setup:** Buka **Settings → Gemini API key** → masukkan Gemini API Key → simpan → pastikan dot peringatan kuning hilang dan key tidak pernah tampil utuh (hanya masked preview).
 - [ ] **Welcome Greeting & Persona:** Sesi kosong menampilkan sambutan natural sesuai jam lokal dan panggilan (`Anzu`), tanpa frasa klise asisten CS.
 - [ ] **Multi-Bubble & Typing Delay:** Kirim `"hi"` atau obrolan santai → bubble ke-1 muncul langsung, lalu indikator *"Claudia is typing..."* muncul sejenak sebelum bubble ke-2/3 tampil berurutan dengan auto-scroll ke bawah.
-- [ ] **Web Audio SFX & Mute Toggle:** Setiap bubble Claudia memicu bunyi chime lembut dengan pitch dinamis sesuai urutan & emosi. Klik ikon speaker di header untuk mute/unmute (status tersimpan di `localStorage` setelah restart).
+- [ ] **Web Audio SFX & Mute Toggle:** Setiap bubble Claudia memicu bunyi chime lembut dengan pitch dinamis sesuai urutan & emosi. Gunakan **Settings → Notification sound** untuk mute/unmute (status tersimpan di `localStorage` setelah restart).
 - [ ] **Quote-Reply:** Hover/klik **Reply** pada salah satu bubble → bar preview kutipan muncul di atas composer → kirim balasan → bubble baru menampilkan kutipan ringkas. Batal reply dengan klik `×`.
 - [ ] **Code Rendering & Keyboard:** Minta contoh kode (mis. Python/Rust) → inline code dan code block ter-render rapi dan aman. Uji `Enter` untuk kirim dan `Shift+Enter` untuk baris baru.
-- [ ] **New Chat:** Klik ikon **New Chat** di header → sesi baru bersih terbuat dan tersimpan di SQLite.
+- [ ] **New Chat:** Pilih **New Chat** dari menu header → sesi baru bersih terbuat dan tersimpan di SQLite.
 
 ---
 
@@ -45,7 +46,7 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
   - Buka jendela lain lalu kembali ke Claudia → kartu **App** menampilkan aplikasi terakhir sebelum Claudia (bukan `claudia` sendiri), disertai **RAM %** (progress bar) dan **Temp (°C)**.
   - Uji tombol **Refresh** di bagian *Current context* dan klik label *Current context* untuk toggle On/Off.
 - [ ] **Privacy Window Filter:** Buka tab/jendela mengandung kata sensitif (mis. `incognito`, `keepass`, `vault`) → status App harus ter-redact (`[private]`).
-- [ ] **Clipboard Attachment (Manual):** Copy teks error/kode → klik ikon **Clipboard** di kotak input → chip preview muncul → kirim pesan dan pastikan Claudia membacanya.
+- [ ] **Clipboard Attachment (Manual):** Copy teks error/kode → pilih **Clipboard** dari menu lampiran → chip preview muncul → kirim pesan dan pastikan Claudia membacanya.
 - [ ] **Screenshot Multimodal:** Klik ikon **Camera / Screenshot** di kotak input → pilih area dengan `slurp` → jendela Claudia sempat tersembunyi lalu muncul kembali dengan thumbnail preview.
   - Uji tekan `Esc` saat `slurp` → batal dengan aman tanpa error fatal.
   - Kirim screenshot bersama pertanyaan singkat → pastikan model multimodal membacanya.
@@ -95,7 +96,7 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 
 ## 7. Memory Inspector, Rolling Summary & Chat Search (M6)
 
-- [ ] **Memory Inspector & Editor:** Klik ikon buku/memori di header.
+- [ ] **Memory Inspector & Editor:** Pilih **Memory Inspector** dari menu header atau sidebar.
   - Tambah fakta baru manual (kategori `preference`/`project`/`habit`/`personal`) → klik **Add** → muncul di daftar.
   - Klik **Edit** pada salah satu memori → ubah teks/importance → simpan.
   - Klik **Extract Now** → mengekstrak fakta baru dari percakapan terakhir.
@@ -138,8 +139,29 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 
 ---
 
-## 10. UI Responsif & Aksesibilitas
+## 10. Floating Peek (M8)
 
-- [ ] Perkecil lebar jendela `< 900px` → sidebar terlipat dan bisa dibuka-tutup lewat tombol menu (`☰`) di header serta klik backdrop / tekan `Esc`.
+- [ ] Di Wayland/Hyprland, pill idle berukuran 68×68. Area desktop di luar pill tetap menerima klik. Quick Ask dan balon mengembang ke kiri dengan avatar tetap di tempat.
+- [ ] Kirim Quick Ask lewat Ollama. Cek balon balasan, **Reply**, buka Main Window, dan pastikan pertanyaan serta balasan ada di riwayat yang sama.
+- [ ] Toggle **Floating Peek** dari Settings. Pastikan Resource Guard menyembunyikan Peek dan memulihkannya saat mode berakhir.
+
+## 11. Kontrol Desktop Langsung (M9)
+
+- [ ] Dengan pemutar MPRIS aktif, uji **Previous**, **Play / Pause**, dan **Next**. Status kartu mengikuti player. Dengan media paused, konteks live media tidak disertakan.
+- [ ] Dengan Lucid aktif, uji timer/Pomodoro, termasuk **+5m**, **Skip**, dan **Stop** pada Pomodoro. Lucid hanya mengekspos penghentian Pomodoro lewat IPC. Jika countdown biasa tetap berjalan, kartu menampilkan status aktif.
+- [ ] Setelah timer selesai, uji chip **Start 5m Break** di Peek. Pastikan kontrol langsung berjalan tanpa giliran chat tambahan.
+- [ ] Matikan konteks desktop, kirim chat, dan pastikan snapshot desktop serta status live media/timer tidak masuk ke prompt.
+
+## 12. Smart Memory & Penjadwalan Ollama (M10 / M4.5)
+
+- [ ] Uji migrasi pada salinan database lama. Pastikan chat dan memori tetap ada, dan indeks pencarian mengikuti insert, edit, serta delete.
+- [ ] Simpan fakta inti dan banyak fakta lain. Ajukan pertanyaan bertopik spesifik. Pastikan fakta terkait muncul sebelum fakta terbaru yang tak relevan, maksimal enam item.
+- [ ] Ulangi fakta, koreksi preferensi dengan penanda eksplisit seperti “sekarang”, dan tambahkan preferensi yang berbeda. Periksa Memory Inspector untuk deduplikasi, pembaruan pada ID yang sama, dan perlindungan fakta lama jika keputusan ambigu.
+- [ ] Uji `qwen2.5:3b` pada konteks 4096 dengan riwayat panjang, termasuk teks campuran dan lampiran yang didukung model. Periksa bahwa riwayat lama dipangkas lebih dahulu, balasan tetap lengkap, dan pesan terbaru tetap utuh.
+- [ ] Pertahankan aktivitas chat sampai batas tunggu job latar lewat. Pastikan ekstraksi dan ringkasan Ollama batal saat masih sibuk. Saat idle, pastikan kedua job tidak berjalan bersamaan.
+
+## 13. UI Responsif & Aksesibilitas (Ambang)
+
+- [ ] Uji lebar jendela 360 px dan 420 px → sidebar terlipat dan bisa dibuka-tutup lewat tombol menu (`☰`) di header serta klik backdrop / tekan `Esc`.
 - [ ] Tekan `Esc` saat modal mana pun terbuka → modal tertutup rapi.
 - [ ] Uji navigasi `Tab` keyboard → fokus outline terlihat jelas di tombol header, sidebar, input, dan modal.

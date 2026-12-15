@@ -3,20 +3,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 use crate::config::ConfigState;
-use crate::db::queries::{
-    get_active_session, get_session_summary, load_unsummarized_overflow_messages,
-    save_session_summary, OverflowMessageRow,
-};
 use crate::db::DbState;
-use crate::llm::{build_active_provider, LlmMessage, LlmRequest, MessageRole};
+use crate::db::queries::{
+    OverflowMessageRow, get_active_session, get_session_summary,
+    load_unsummarized_overflow_messages, save_session_summary,
+};
+use crate::llm::{LlmMessage, LlmRequest, MessageRole, build_active_provider};
 use crate::memory::extractor::MemoryExtractionState;
 use crate::profile::load_or_create_profile;
 use crate::resource_guard::ResourceGuardState;
 
 const FAILURE_COOLDOWN_MS: i64 = 8 * 60 * 1000;
-const LOCAL_OLLAMA_IDLE_SECS: i64 = 35;
-const IDLE_POLL_INTERVAL_SECS: u64 = 5;
-const MAX_IDLE_WAIT_SECS: u64 = 240;
+const LOCAL_OLLAMA_IDLE: Duration = Duration::from_secs(35);
+const MAX_IDLE_WAIT: Duration = Duration::from_secs(240);
 const MAX_LINE_CHARS: usize = 280;
 const MAX_LINES_PER_BATCH: usize = 28;
 
@@ -288,20 +287,6 @@ pub fn spawn_background_rolling_summary_if_needed(
     }
 
     tauri::async_runtime::spawn(async move {
-        if is_local_ollama {
-            let min_idle_ms = LOCAL_OLLAMA_IDLE_SECS * 1000;
-            let max_loops = MAX_IDLE_WAIT_SECS / IDLE_POLL_INTERVAL_SECS;
-            for _ in 0..max_loops {
-                tokio::time::sleep(Duration::from_secs(IDLE_POLL_INTERVAL_SECS)).await;
-                let Some(ext_state) = app.try_state::<MemoryExtractionState>() else {
-                    return;
-                };
-                if ext_state.is_idle_for(min_idle_ms) {
-                    break;
-                }
-            }
-        }
-
         let Some(sum_state) = app.try_state::<SummarizationState>() else {
             return;
         };
@@ -310,6 +295,20 @@ pub fn spawn_background_rolling_summary_if_needed(
         }
         let Some(_guard) = sum_state.try_acquire() else {
             return;
+        };
+        let Some(extraction_state) = app.try_state::<MemoryExtractionState>() else {
+            return;
+        };
+        let _local_job = if is_local_ollama {
+            let Some(job) = extraction_state
+                .try_local_background_job(LOCAL_OLLAMA_IDLE, MAX_IDLE_WAIT)
+                .await
+            else {
+                return;
+            };
+            Some(job)
+        } else {
+            None
         };
 
         match run_rolling_summarization(&app, active_window_limit).await {

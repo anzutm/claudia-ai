@@ -574,6 +574,12 @@ pub async fn run_direct_timer_action(
         }
         "stop" | "pause" => {
             run_qs_timer_ipc(&["pomodoroStop"]).await?;
+            let status = run_qs_timer_ipc(&["status"]).await?;
+            if let Some(active) = active_lucid_timer_status(&status) {
+                return Err(format!(
+                    "Lucid timer is still active: {active}. Only Pomodoro can be stopped remotely."
+                ));
+            }
             if let Some(overlay_state) = app.try_state::<OverlayState>() {
                 overlay_state.mark_lucid_timer_active(false);
             }
@@ -604,9 +610,24 @@ pub async fn run_direct_timer_action(
     })
 }
 
+fn active_lucid_timer_status(status: &str) -> Option<&str> {
+    let status = status.trim();
+    (!status.is_empty() && !status.eq_ignore_ascii_case("idle")).then_some(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lucid_timer_status_distinguishes_idle_from_active_countdown() {
+        assert_eq!(active_lucid_timer_status(" idle\n"), None);
+        assert_eq!(active_lucid_timer_status(""), None);
+        assert_eq!(
+            active_lucid_timer_status("5 min timer 4:55"),
+            Some("5 min timer 4:55")
+        );
+    }
 
     #[test]
     fn converts_timer_minutes_to_seconds_for_lucid_ipc() {

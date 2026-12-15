@@ -4,23 +4,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 use crate::config::ConfigState;
-use crate::db::queries::{
-    get_active_session, insert_memory, load_recent_messages, update_memory_entry, MemoryItem,
-};
 use crate::db::DbState;
-use crate::llm::{build_active_provider, LlmMessage, LlmProvider, LlmRequest, MessageRole};
-use crate::memory::{normalize_memory_category, overlapping_memories, same_fact, MAX_FACT_BYTES};
+use crate::db::queries::{
+    MemoryItem, get_active_session, insert_memory, load_recent_messages, update_memory_entry,
+};
+use crate::llm::{LlmMessage, LlmProvider, LlmRequest, MessageRole, build_active_provider};
+use crate::memory::{MAX_FACT_BYTES, normalize_memory_category, overlapping_memories, same_fact};
 use crate::profile::load_or_create_profile;
 use crate::resource_guard::ResourceGuardState;
 
-const LOCAL_OLLAMA_IDLE_SECS: i64 = 30;
-const IDLE_POLL_INTERVAL_SECS: u64 = 5;
-const MAX_IDLE_WAIT_SECS: u64 = 180;
+const LOCAL_OLLAMA_IDLE: Duration = Duration::from_secs(30);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_IDLE_WAIT: Duration = Duration::from_secs(180);
 
 pub struct MemoryExtractionState {
     user_message_count: AtomicUsize,
     last_chat_activity_ms: AtomicI64,
     extraction_running: AtomicBool,
+    local_background_job: tokio::sync::Mutex<()>,
 }
 
 impl Default for MemoryExtractionState {
@@ -29,6 +30,7 @@ impl Default for MemoryExtractionState {
             user_message_count: AtomicUsize::new(0),
             last_chat_activity_ms: AtomicI64::new(0),
             extraction_running: AtomicBool::new(false),
+            local_background_job: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -60,6 +62,35 @@ impl MemoryExtractionState {
             return true;
         }
         now_epoch_ms().saturating_sub(last) >= min_idle_ms
+    }
+
+    async fn wait_for_idle(&self, minimum_idle: Duration, wait_limit: Duration) -> bool {
+        let idle_ms = minimum_idle.as_millis() as i64;
+        let deadline = tokio::time::Instant::now() + wait_limit;
+        loop {
+            if self.is_idle_for(idle_ms) {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            tokio::time::sleep(IDLE_POLL_INTERVAL.min(remaining)).await;
+        }
+    }
+
+    pub(crate) async fn try_local_background_job(
+        &self,
+        minimum_idle: Duration,
+        wait_limit: Duration,
+    ) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        if !self.wait_for_idle(minimum_idle, wait_limit).await {
+            return None;
+        }
+        let job = self.local_background_job.try_lock().ok()?;
+        // Chat may have resumed while the task was waiting to be scheduled.
+        self.is_idle_for(minimum_idle.as_millis() as i64)
+            .then_some(job)
     }
 
     pub fn record_user_message_and_check(&self, every_n: usize) -> bool {
@@ -427,19 +458,20 @@ Importance antara 1 dan 5. Gunakan {{"memories":[]}} jika tidak ada fakta."#,
 
 pub fn spawn_background_memory_extraction(app: AppHandle, is_local_ollama: bool) {
     tauri::async_runtime::spawn(async move {
-        if is_local_ollama {
-            let min_idle_ms = LOCAL_OLLAMA_IDLE_SECS * 1000;
-            let max_loops = MAX_IDLE_WAIT_SECS / IDLE_POLL_INTERVAL_SECS;
-            for _ in 0..max_loops {
-                tokio::time::sleep(Duration::from_secs(IDLE_POLL_INTERVAL_SECS)).await;
-                let Some(state) = app.try_state::<MemoryExtractionState>() else {
-                    return;
-                };
-                if state.is_idle_for(min_idle_ms) {
-                    break;
-                }
-            }
-        }
+        let Some(state) = app.try_state::<MemoryExtractionState>() else {
+            return;
+        };
+        let _local_job = if is_local_ollama {
+            let Some(job) = state
+                .try_local_background_job(LOCAL_OLLAMA_IDLE, MAX_IDLE_WAIT)
+                .await
+            else {
+                return;
+            };
+            Some(job)
+        } else {
+            None
+        };
 
         if let (Some(cfg_state), Some(guard_state)) = (
             app.try_state::<ConfigState>(),
@@ -464,6 +496,39 @@ pub fn spawn_background_memory_extraction(app: AppHandle, is_local_ollama: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_jobs_require_idle_and_run_one_at_a_time() {
+        let state = MemoryExtractionState::default();
+        let minimum_idle = Duration::from_secs(30);
+        let wait_limit = Duration::from_millis(5);
+        let first_job = state
+            .try_local_background_job(minimum_idle, wait_limit)
+            .await
+            .unwrap();
+        assert!(
+            state
+                .try_local_background_job(minimum_idle, wait_limit)
+                .await
+                .is_none()
+        );
+        drop(first_job);
+
+        state.mark_chat_activity();
+        assert!(
+            state
+                .try_local_background_job(minimum_idle, wait_limit)
+                .await
+                .is_none()
+        );
+        state.last_chat_activity_ms.store(0, Ordering::Relaxed);
+        assert!(
+            state
+                .try_local_background_job(minimum_idle, wait_limit)
+                .await
+                .is_some()
+        );
+    }
 
     #[test]
     fn test_memory_consolidation_updates_existing() {
@@ -500,15 +565,17 @@ mod tests {
             !apply_consolidation(&conn, "preference", new_fact, 3, &candidates, stale).unwrap()
         );
         let exact = &memories[0].content;
-        assert!(!apply_consolidation(
-            &conn,
-            "preference",
-            exact,
-            3,
-            &memories,
-            Consolidation::Duplicate
-        )
-        .unwrap());
+        assert!(
+            !apply_consolidation(
+                &conn,
+                "preference",
+                exact,
+                3,
+                &memories,
+                Consolidation::Duplicate
+            )
+            .unwrap()
+        );
     }
 
     #[test]
