@@ -229,6 +229,7 @@ pub async fn apply_guard_transition_effects(
                                 emotion: "happy".to_string(),
                                 trigger_kind: "gaming_exit".to_string(),
                                 auto_hide_secs: full_cfg.overlay.auto_hide_bubble_secs,
+                                chips: Vec::new(),
                             },
                             false,
                         )

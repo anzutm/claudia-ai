@@ -19,6 +19,7 @@ pub enum PomodoroCommand {
     Skip,
     Add,
     Status,
+    Stopwatch,
 }
 
 impl PomodoroCommand {
@@ -29,6 +30,7 @@ impl PomodoroCommand {
             Self::Skip => "Skip Pomodoro Phase",
             Self::Add => "Add Pomodoro Time",
             Self::Status => "Check Lucid Timer Status",
+            Self::Stopwatch => "Start Stopwatch",
         }
     }
 }
@@ -371,6 +373,7 @@ pub fn validate_tool_request(
                 "skip" | "next" => PomodoroCommand::Skip,
                 "add" | "extend" => PomodoroCommand::Add,
                 "status" | "check" => PomodoroCommand::Status,
+                "stopwatch" => PomodoroCommand::Stopwatch,
                 _ => {
                     return Err(format!("Perintah pomodoro '{}' tidak dikenal.", raw_cmd));
                 }
@@ -489,6 +492,39 @@ mod tests {
         assert_eq!(
             action.summary_target(),
             "Launch Visual Studio Code (code.desktop)"
+        );
+    }
+
+    #[test]
+    fn validates_pomodoro_stopwatch_and_pause_alias() {
+        let cfg = ActionsConfig::default();
+
+        let sw_req = ToolRequest {
+            action: "pomodoro_control".to_string(),
+            target: Some("stopwatch".to_string()),
+            value: None,
+            reason: "test".to_string(),
+        };
+        assert_eq!(
+            validate_tool_request(&sw_req, &cfg),
+            Ok(ValidatedAction::PomodoroControl {
+                command: PomodoroCommand::Stopwatch,
+                minutes: None,
+            })
+        );
+
+        let pause_req = ToolRequest {
+            action: "pomodoro_control".to_string(),
+            target: Some("pause".to_string()),
+            value: None,
+            reason: "test".to_string(),
+        };
+        assert_eq!(
+            validate_tool_request(&pause_req, &cfg),
+            Ok(ValidatedAction::PomodoroControl {
+                command: PomodoroCommand::Stop,
+                minutes: None,
+            })
         );
     }
 

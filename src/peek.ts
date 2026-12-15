@@ -3,10 +3,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   getOverlayState,
   openMainFromPeek,
+  runDirectMediaControl,
+  runDirectTimerControl,
   sendMessage,
   setPeekUiState,
   type EmotionChangedEvent,
   type OverlayStateSnapshot,
+  type PeekActionChip,
   type PeekBubbleEvent,
   type StreamBubbleEvent,
   type ToolStatusEvent,
@@ -47,6 +50,9 @@ async function initPeek(): Promise<void> {
   const bubbleNote = document.createElement("div");
   bubbleNote.className = "peek-bubble-note is-hidden";
 
+  const bubbleChips = document.createElement("div");
+  bubbleChips.className = "peek-bubble-chips is-hidden";
+
   const bubbleActions = document.createElement("div");
   bubbleActions.className = "peek-bubble-actions";
 
@@ -70,7 +76,7 @@ async function initPeek(): Promise<void> {
   closeBubbleBtn.setAttribute("aria-label", "Dismiss bubble");
 
   bubbleActions.append(replyBtn, openBtn, closeBubbleBtn);
-  bubbleView.append(bubbleText, bubbleNote, bubbleActions);
+  bubbleView.append(bubbleText, bubbleNote, bubbleChips, bubbleActions);
 
   // Quick Ask view
   const askView = document.createElement("div");
@@ -261,6 +267,43 @@ async function initPeek(): Promise<void> {
     askInput.focus();
   };
 
+  const renderBubbleChips = (chips?: PeekActionChip[]) => {
+    bubbleChips.innerHTML = "";
+    if (!chips || chips.length === 0) {
+      bubbleChips.classList.add("is-hidden");
+      return;
+    }
+
+    for (const chip of chips.slice(0, 2)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "peek-action-btn peek-chip-btn";
+      btn.textContent = chip.label;
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        const execPromise =
+          chip.action_kind === "media"
+            ? runDirectMediaControl(chip.command as "play_pause" | "next" | "previous")
+            : runDirectTimerControl(
+                chip.command as "start_5m_break" | "pomodoro" | "stop" | "skip" | "add_5m" | "status",
+              );
+
+        void execPromise
+          .then((res) => {
+            bubbleNote.textContent = res.status_text;
+            bubbleNote.classList.remove("is-hidden");
+          })
+          .catch((err: unknown) => {
+            bubbleNote.textContent = err instanceof Error ? err.message : String(err);
+            bubbleNote.classList.remove("is-hidden");
+            btn.disabled = false;
+          });
+      });
+      bubbleChips.append(btn);
+    }
+    bubbleChips.classList.remove("is-hidden");
+  };
+
   const showBubble = async (
     text: string,
     emotion: string,
@@ -268,6 +311,7 @@ async function initPeek(): Promise<void> {
     note?: string | null,
     playSfx = true,
     skipResize = false,
+    chips?: PeekActionChip[],
   ) => {
     syncEmotion(emotion);
     const seq = ++transitionSeq;
@@ -281,7 +325,11 @@ async function initPeek(): Promise<void> {
 
     if (!skipResize) {
       const approxLines = Math.max(1, Math.ceil(text.length / 40));
-      const heightHint = Math.min(220, Math.max(122, 86 + approxLines * 20 + (note ? 20 : 0)));
+      const hasChips = Boolean(chips && chips.length > 0);
+      const heightHint = Math.min(
+        230,
+        Math.max(122, 86 + approxLines * 20 + (note ? 20 : 0) + (hasChips ? 32 : 0)),
+      );
       try {
         await setPeekUiState("bubble", heightHint);
       } catch {
@@ -294,6 +342,7 @@ async function initPeek(): Promise<void> {
     void bubbleText.offsetWidth;
     bubbleText.textContent = text;
     bubbleText.classList.add("is-updating");
+    renderBubbleChips(chips);
     if (note) {
       bubbleNote.textContent = note;
       bubbleNote.classList.remove("is-hidden");
@@ -345,7 +394,25 @@ async function initPeek(): Promise<void> {
           ? `${response.auto_executed_action.message}`
           : null;
 
-      await showBubble(replyText, response.emotion, 14, note, true);
+      const quickChips: PeekActionChip[] =
+        response.auto_executed_action?.live_card_hint?.kind === "media"
+          ? [
+              {
+                id: "quick-play-pause",
+                label: "Play / Pause",
+                action_kind: "media",
+                command: "play_pause",
+              },
+              {
+                id: "quick-next",
+                label: "Next Track",
+                action_kind: "media",
+                command: "next",
+              },
+            ]
+          : [];
+
+      await showBubble(replyText, response.emotion, 14, note, true, false, quickChips);
     } catch (err: unknown) {
       activeStreamId = null;
       const msg = err instanceof Error ? err.message : String(err);
@@ -437,7 +504,7 @@ async function initPeek(): Promise<void> {
 
   void listen<PeekBubbleEvent>("claudia://peek-bubble", (event) => {
     const p = event.payload;
-    void showBubble(p.text, p.emotion, p.auto_hide_secs, null, true, true);
+    void showBubble(p.text, p.emotion, p.auto_hide_secs, null, true, true, p.chips);
   });
 
   void listen<EmotionChangedEvent>("claudia://emotion-changed", (event) => {

@@ -143,10 +143,22 @@ export interface PendingActionPayload {
   expires_at: number;
 }
 
+export interface LiveCardHint {
+  kind: "media" | "timer" | string;
+  title: string;
+  subtitle: string;
+}
+
 export interface ActionExecutionResult {
   action_id: string;
   status: "executed" | "rejected" | "failed" | string;
   message: string;
+  live_card_hint?: LiveCardHint | null;
+}
+
+export interface DirectControlStatus {
+  ok: boolean;
+  status_text: string;
 }
 
 export interface SendMessagePayload {
@@ -192,12 +204,20 @@ export interface OverlayStateSnapshot {
   emotion: string;
 }
 
+export interface PeekActionChip {
+  id: string;
+  label: string;
+  action_kind: "media" | "timer" | string;
+  command: string;
+}
+
 export interface PeekBubbleEvent {
   session_id: string;
   text: string;
   emotion: string;
   trigger_kind: string;
   auto_hide_secs: number;
+  chips?: PeekActionChip[];
 }
 
 export interface EmotionChangedEvent {
@@ -455,6 +475,18 @@ export async function confirmLocalAction(
 
 export async function rejectLocalAction(actionId: string): Promise<ActionExecutionResult> {
   return invoke<ActionExecutionResult>("reject_local_action", { actionId });
+}
+
+export async function runDirectMediaControl(
+  command: "play_pause" | "next" | "previous",
+): Promise<DirectControlStatus> {
+  return invoke<DirectControlStatus>("run_direct_media_control", { command });
+}
+
+export async function runDirectTimerControl(
+  command: "start_5m_break" | "pomodoro" | "stop" | "skip" | "add_5m" | "status",
+): Promise<DirectControlStatus> {
+  return invoke<DirectControlStatus>("run_direct_timer_control", { command });
 }
 
 export async function triggerProactiveTest(

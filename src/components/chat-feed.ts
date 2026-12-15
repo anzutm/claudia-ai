@@ -1,8 +1,11 @@
-import type {
-  ActionExecutionResult,
-  MessageRecord,
-  PendingActionPayload,
-  ReplyPreview,
+import {
+  runDirectMediaControl,
+  runDirectTimerControl,
+  type ActionExecutionResult,
+  type LiveCardHint,
+  type MessageRecord,
+  type PendingActionPayload,
+  type ReplyPreview,
 } from "../lib/ipc";
 import { renderSafeMessageContent } from "../lib/safe-render";
 import { buildStickerElement } from "../lib/stickers";
@@ -300,6 +303,66 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
     return item;
   };
 
+  const appendLiveControlCard = (hint: LiveCardHint) => {
+    const card = document.createElement("div");
+    card.className = "live-control-card";
+
+    const header = document.createElement("div");
+    header.className = "live-control-head";
+
+    const title = document.createElement("span");
+    title.className = "live-control-title";
+    title.textContent = hint.title;
+
+    const status = document.createElement("span");
+    status.className = "live-control-status";
+    status.textContent = hint.subtitle;
+
+    header.append(title, status);
+
+    const controls = document.createElement("div");
+    controls.className = "live-control-actions";
+
+    const defs: Array<{ label: string; run: () => Promise<{ status_text: string }> }> =
+      hint.kind === "media"
+        ? [
+            { label: "Prev", run: () => runDirectMediaControl("previous") },
+            { label: "Play / Pause", run: () => runDirectMediaControl("play_pause") },
+            { label: "Next", run: () => runDirectMediaControl("next") },
+          ]
+        : [
+            { label: "+5m", run: () => runDirectTimerControl("add_5m") },
+            { label: "Skip", run: () => runDirectTimerControl("skip") },
+            { label: "Stop", run: () => runDirectTimerControl("stop") },
+          ];
+
+    for (const def of defs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pill-btn";
+      btn.textContent = def.label;
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void def
+          .run()
+          .then((res) => {
+            status.textContent = res.status_text;
+          })
+          .catch((err: unknown) => {
+            status.textContent = err instanceof Error ? err.message : String(err);
+          })
+          .finally(() => {
+            btn.disabled = false;
+          });
+      });
+      controls.append(btn);
+    }
+
+    card.append(header, controls);
+    messagesList.append(card);
+    scrollToBottom(true);
+  };
+
   return {
     element: feed,
     setMessages(messages: MessageRecord[]) {
@@ -388,6 +451,10 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
           statusText.textContent = `${statusLabel}: ${result.message}`;
           statusText.classList.add(`is-${result.status}`);
           statusText.classList.remove("is-hidden");
+
+          if (result.status === "executed" && result.live_card_hint) {
+            appendLiveControlCard(result.live_card_hint);
+          }
         } catch (err: unknown) {
           allowBtn.classList.add("is-hidden");
           alwaysAllowBtn.classList.add("is-hidden");
@@ -418,9 +485,12 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
     appendAutoActionNotice(result: ActionExecutionResult) {
       const notice = document.createElement("div");
       notice.className = `auto-action-notice is-${result.status}`;
-      const prefix = result.status === "executed" ? "Otomatis dijalankan" : "Aksi otomatis gagal";
+      const prefix = result.status === "executed" ? "Auto-executed" : "Auto-action failed";
       notice.textContent = `${prefix}: ${result.message}`;
       messagesList.append(notice);
+      if (result.status === "executed" && result.live_card_hint) {
+        appendLiveControlCard(result.live_card_hint);
+      }
       scrollToBottom(true);
     },
     appendPendingUserMessage(

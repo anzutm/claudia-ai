@@ -16,6 +16,71 @@ use system::SystemStatsContext;
 use window::ActiveWindowContext;
 
 const CONTEXT_CACHE_TTL: Duration = Duration::from_secs(6);
+const LIVE_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
+
+fn clip_live_field(raw: &str, max_chars: usize) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head)
+    } else {
+        head
+    }
+}
+
+pub fn format_live_media_timer_line(
+    mpris_raw: Option<&str>,
+    timer_raw: Option<&str>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+
+    if let Some(raw) = mpris_raw {
+        let cols: Vec<&str> = raw.trim().splitn(3, "||").collect();
+        if cols.len() == 3 && cols[0].trim().eq_ignore_ascii_case("playing") {
+            let artist = cols[1].trim();
+            let title = cols[2].trim();
+            if !title.is_empty() {
+                let short_title = clip_live_field(title, 44);
+                if artist.is_empty() {
+                    parts.push(format!("Playing \"{}\"", short_title));
+                } else {
+                    parts.push(format!(
+                        "Playing \"{}\" by {}",
+                        short_title,
+                        clip_live_field(artist, 22)
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(raw_timer) = timer_raw {
+        let trimmed = raw_timer.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty() && lower != "idle" && !lower.starts_with("idle") {
+            parts.push(format!("Lucid Timer: {}", clip_live_field(trimmed, 24)));
+        }
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("[Live: {}]", parts.join(" | ")))
+    }
+}
+
+pub async fn read_live_media_and_timer_line() -> Option<String> {
+    let (mpris_raw, timer_raw) = tokio::join!(
+        run_cmd_with_timeout(
+            "playerctl",
+            &["metadata", "--format", "{{status}}||{{artist}}||{{title}}"],
+            LIVE_PROBE_TIMEOUT,
+        ),
+        run_cmd_with_timeout("qs", &["ipc", "call", "timer", "status"], LIVE_PROBE_TIMEOUT),
+    );
+    format_live_media_timer_line(mpris_raw.as_deref(), timer_raw.as_deref())
+}
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct LinuxContextSnapshot {
@@ -257,5 +322,23 @@ mod tests {
 
         let forced = cache.get_or_collect(&enabled_cfg, true).await;
         assert!(forced.mpris.is_none());
+    }
+
+    #[test]
+    fn formats_live_media_and_timer_line_within_token_budget() {
+        assert_eq!(
+            format_live_media_timer_line(Some("Paused||Artist||Track"), Some("idle")),
+            None
+        );
+
+        let long_title = "Very Long Official Visualizer Title That Keeps Going On And On";
+        let line = format_live_media_timer_line(
+            Some(&format!("Playing||Saint House||{}", long_title)),
+            Some("18:24 remaining"),
+        )
+        .expect("should format live line");
+        assert!(line.starts_with("[Live: Playing "));
+        assert!(line.contains("Lucid Timer: 18:24 remaining"));
+        assert!(line.chars().count() < 160);
     }
 }

@@ -162,9 +162,14 @@ Contoh Gaya Dialog (Few-Shot):
 pub fn build_dynamic_turn_context(
     memories: &[MemoryItem],
     session_summary: Option<&str>,
+    live_line: Option<&str>,
 ) -> String {
     let (time_context, _) = format_local_time_context(Local::now());
     let mut parts = vec![format!("[Waktu Lokal Saat Ini: {}]", time_context)];
+
+    if let Some(live) = live_line.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(live.to_string());
+    }
 
     if let Some(summary) = session_summary.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(format!("[Ringkasan Percakapan Sebelumnya]\n{}", summary));
@@ -201,7 +206,11 @@ mod tests {
     fn system_prompt_contains_personalization_and_few_shots() {
         let profile = UserProfile::default();
         let prompt = build_claudia_system_prompt(&profile);
-        let dynamic_ctx = build_dynamic_turn_context(&[], Some("Bahas proyek Rust."));
+        let dynamic_ctx = build_dynamic_turn_context(
+            &[],
+            Some("Bahas proyek Rust."),
+            Some("[Live: Playing \"Your Star\" by DJ OKAWARI]"),
+        );
 
         assert!(prompt.contains("Anzu"));
         assert!(prompt.contains("aku-kamu"));
@@ -211,6 +220,7 @@ mod tests {
         assert!(prompt.contains("1 dari 4–5 giliran chat"));
         assert!(!prompt.contains("pukul "));
         assert!(dynamic_ctx.contains("Waktu Lokal Saat Ini:"));
+        assert!(dynamic_ctx.contains("[Live: Playing \"Your Star\" by DJ OKAWARI]"));
         assert!(dynamic_ctx.contains("[Ringkasan Percakapan Sebelumnya]"));
         assert!(!prompt.contains("asisten pendamping desktop pribadi"));
     }

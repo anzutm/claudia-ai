@@ -995,6 +995,46 @@ textarea:focus-visible {
   background: var(--danger-bg);
 }
 
+.live-control-card {
+  align-self: flex-start;
+  width: min(100%, 340px);
+  margin-left: 48px;
+  padding: 10px 14px;
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  border: 1px solid var(--border-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-control-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.live-control-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.live-control-status {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-control-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .pill-btn {
   min-height: 36px;
   padding: 0 14px;
@@ -1788,7 +1828,8 @@ select option {
 
   .typing-indicator,
   .action-card,
-  .auto-action-notice {
+  .auto-action-notice,
+  .live-control-card {
     margin-left: 0;
   }
 }

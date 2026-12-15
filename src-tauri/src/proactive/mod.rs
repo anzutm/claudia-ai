@@ -19,7 +19,7 @@ use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::persona::{build_claudia_system_prompt, build_proactive_trigger_prompt};
 use crate::llm::{build_active_provider, Emotion, LlmMessage, LlmRequest, MessageRole};
 use crate::overlay::{
-    dispatch_peek_bubble, emit_emotion_changed, OverlayState, PeekBubbleEvent,
+    dispatch_peek_bubble, emit_emotion_changed, OverlayState, PeekActionChip, PeekBubbleEvent,
 };
 use crate::profile::{load_or_create_profile, UserProfile};
 use crate::resource_guard::{
@@ -187,6 +187,7 @@ pub async fn dispatch_proactive_trigger(
             emotion: event.emotion.clone(),
             trigger_kind: "proactive".to_string(),
             auto_hide_secs: cfg.overlay.auto_hide_bubble_secs,
+            chips: Vec::new(),
         },
         false,
     )
@@ -258,11 +259,17 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                                     &app,
                                     PeekBubbleEvent {
                                         session_id: String::new(),
-                                        text: "Timer Lucid selesai! Mau istirahat sebentar dulu?"
+                                        text: "Lucid timer finished! Ready for a quick break?"
                                             .to_string(),
                                         emotion: "happy".to_string(),
                                         trigger_kind: "timer_done".to_string(),
                                         auto_hide_secs: auto_hide,
+                                        chips: vec![PeekActionChip {
+                                            id: "start-5m-break".to_string(),
+                                            label: "Start 5m Break".to_string(),
+                                            action_kind: "timer".to_string(),
+                                            command: "start_5m_break".to_string(),
+                                        }],
                                     },
                                     false,
                                 )

@@ -3,11 +3,12 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::actions::validator::{validate_tool_request, PomodoroCommand, ValidatedAction};
 use crate::actions::{
-    execute_validated_action, ActionExecutionResult, PendingActionPayload, PendingActionStore,
+    build_live_card_hint, execute_validated_action, ActionExecutionResult, PendingActionPayload,
+    PendingActionStore,
 };
 use crate::commands::context::{summarize_snapshot, AmbientContextPreview};
 use crate::config::{AppConfig, ConfigState};
-use crate::context::{format_context_for_prompt, AmbientContextCache};
+use crate::context::{format_context_for_prompt, read_live_media_and_timer_line, AmbientContextCache};
 use crate::db::queries::{
     create_session, delete_message_by_id, get_active_session, get_session_summary,
     insert_assistant_bubbles_batch, insert_message, list_all_memories,
@@ -184,6 +185,8 @@ pub async fn send_message(
         (None, None)
     };
 
+    let live_line = read_live_media_and_timer_line().await;
+
     let stored_content = if trimmed.is_empty() {
         "[Lampiran]".to_string()
     } else {
@@ -254,6 +257,7 @@ pub async fn send_message(
         let mut extra_parts = vec![build_dynamic_turn_context(
             &injected_memories,
             session_summary.as_deref(),
+            live_line.as_deref(),
         )];
         if let Some(ambient) = ambient_block {
             extra_parts.push(ambient);
@@ -390,16 +394,19 @@ pub async fn send_message(
                             label: tool_status_label(&validated).to_string(),
                         },
                     );
+                    let hint = build_live_card_hint(&validated);
                     let result = match execute_validated_action(validated, &app).await {
                         Ok(message) => ActionExecutionResult {
                             action_id: "auto".to_string(),
                             status: "executed".to_string(),
                             message,
+                            live_card_hint: hint,
                         },
                         Err(message) => ActionExecutionResult {
                             action_id: "auto".to_string(),
                             status: "failed".to_string(),
                             message,
+                            live_card_hint: None,
                         },
                     };
                     auto_executed_action = Some(result);

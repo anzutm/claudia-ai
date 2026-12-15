@@ -149,6 +149,18 @@ button:focus-visible {
   color: var(--mood-text);
 }
 
+.peek-bubble-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.peek-chip-btn {
+  border-color: color-mix(in srgb, var(--avatar-ring-color) 35%, transparent);
+  color: var(--text-primary);
+}
+
 .peek-bubble-actions {
   display: flex;
   align-items: center;

@@ -1,6 +1,9 @@
 use tauri::{AppHandle, State};
 
-use crate::actions::{execute_validated_action, ActionExecutionResult, PendingActionStore};
+use crate::actions::{
+    build_live_card_hint, execute_validated_action, run_direct_media_action,
+    run_direct_timer_action, ActionExecutionResult, DirectControlStatus, PendingActionStore,
+};
 use crate::config::ConfigState;
 
 #[tauri::command]
@@ -17,16 +20,19 @@ pub async fn confirm_local_action(
         config_state.add_always_allowed_action(validated.action_type())?;
     }
 
+    let hint = build_live_card_hint(&validated);
     match execute_validated_action(validated, &app).await {
         Ok(message) => Ok(ActionExecutionResult {
             action_id,
             status: "executed".to_string(),
             message,
+            live_card_hint: hint,
         }),
         Err(message) => Ok(ActionExecutionResult {
             action_id,
             status: "failed".to_string(),
             message,
+            live_card_hint: None,
         }),
     }
 }
@@ -40,6 +46,20 @@ pub fn reject_local_action(
     Ok(ActionExecutionResult {
         action_id,
         status: "rejected".to_string(),
-        message: "Aksi dibatalkan oleh pengguna.".to_string(),
+        message: "Action cancelled by user.".to_string(),
+        live_card_hint: None,
     })
+}
+
+#[tauri::command]
+pub async fn run_direct_media_control(command: String) -> Result<DirectControlStatus, String> {
+    run_direct_media_action(&command).await
+}
+
+#[tauri::command]
+pub async fn run_direct_timer_control(
+    command: String,
+    app: AppHandle,
+) -> Result<DirectControlStatus, String> {
+    run_direct_timer_action(&command, &app).await
 }

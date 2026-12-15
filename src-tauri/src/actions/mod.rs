@@ -19,7 +19,7 @@ use crate::db::queries::{get_active_session, insert_message};
 use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::ToolRequest;
-use crate::overlay::{dispatch_peek_bubble, OverlayState, PeekBubbleEvent};
+use crate::overlay::{dispatch_peek_bubble, OverlayState, PeekActionChip, PeekBubbleEvent};
 use crate::proactive::{ProactiveMessageEvent, EVENT_PROACTIVE_MESSAGE};
 use tauri::Emitter;
 use validator::{validate_tool_request, PomodoroCommand, ValidatedAction};
@@ -39,10 +39,46 @@ pub struct PendingActionPayload {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct LiveCardHint {
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ActionExecutionResult {
     pub action_id: String,
     pub status: String,
     pub message: String,
+    pub live_card_hint: Option<LiveCardHint>,
+}
+
+pub fn build_live_card_hint(action: &ValidatedAction) -> Option<LiveCardHint> {
+    match action {
+        ValidatedAction::MediaControl { command, .. } => Some(LiveCardHint {
+            kind: "media".to_string(),
+            title: "Now Playing".to_string(),
+            subtitle: format!("Media: {}", command.label()),
+        }),
+        ValidatedAction::SetTimer {
+            duration_mins,
+            label,
+        } => Some(LiveCardHint {
+            kind: "timer".to_string(),
+            title: "Lucid Timer".to_string(),
+            subtitle: format!("{} ({} min)", label, duration_mins),
+        }),
+        ValidatedAction::PomodoroControl { command, .. }
+            if !matches!(command, PomodoroCommand::Stop) =>
+        {
+            Some(LiveCardHint {
+                kind: "timer".to_string(),
+                title: "Lucid Timer".to_string(),
+                subtitle: command.label().to_string(),
+            })
+        }
+        _ => None,
+    }
 }
 
 struct StoredPendingAction {
@@ -292,6 +328,12 @@ pub async fn execute_validated_action(
                             emotion: "happy".to_string(),
                             trigger_kind: "timer_done".to_string(),
                             auto_hide_secs: 10,
+                            chips: vec![PeekActionChip {
+                                id: "start-5m-break".to_string(),
+                                label: "Start 5m Break".to_string(),
+                                action_kind: "timer".to_string(),
+                                command: "start_5m_break".to_string(),
+                            }],
                         },
                         false,
                     )
@@ -334,6 +376,12 @@ pub async fn execute_validated_action(
                     } else {
                         format!("Current Lucid timer status: {}", status)
                     }
+                }),
+                PomodoroCommand::Stopwatch => run_qs_timer_ipc(&["stopwatch"]).await.map(|_| {
+                    if let Some(overlay_state) = app.try_state::<OverlayState>() {
+                        overlay_state.mark_lucid_timer_active(true);
+                    }
+                    "Lucid stopwatch started.".to_string()
                 }),
             };
 
@@ -452,6 +500,106 @@ async fn run_qs_timer_ipc(timer_args: &[&str]) -> Result<String, String> {
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectControlStatus {
+    pub ok: bool,
+    pub status_text: String,
+}
+
+pub async fn run_direct_media_action(command: &str) -> Result<DirectControlStatus, String> {
+    let arg = match command.trim().to_ascii_lowercase().as_str() {
+        "play_pause" => "play-pause",
+        "next" => "next",
+        "previous" => "previous",
+        other => return Err(format!("Unsupported media command '{}'.", other)),
+    };
+
+    let mut cmd = Command::new("playerctl");
+    cmd.arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = tokio::time::timeout(ACTION_CLI_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| "playerctl command timed out.".to_string())?
+        .map_err(|err| format!("Failed to run playerctl: {}", err))?;
+
+    if !output.status.success() {
+        return Err("No active media player available.".to_string());
+    }
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let status_text = crate::context::mpris::read_mpris_context()
+        .await
+        .map(|m| {
+            if m.artist.is_empty() {
+                format!("{}: {}", m.status, m.title)
+            } else {
+                format!("{}: {} — {}", m.status, m.title, m.artist)
+            }
+        })
+        .unwrap_or_else(|| "Media command executed.".to_string());
+
+    Ok(DirectControlStatus {
+        ok: true,
+        status_text,
+    })
+}
+
+pub async fn run_direct_timer_action(
+    command: &str,
+    app: &AppHandle,
+) -> Result<DirectControlStatus, String> {
+    let normalized = command.trim().to_ascii_lowercase();
+    let status_text = match normalized.as_str() {
+        "start_5m_break" => {
+            run_qs_timer_ipc(&["start", "300"]).await?;
+            if let Some(overlay_state) = app.try_state::<OverlayState>() {
+                overlay_state.mark_lucid_timer_active(true);
+            }
+            "5m break timer started.".to_string()
+        }
+        "pomodoro" => {
+            run_qs_timer_ipc(&["pomodoro"]).await?;
+            if let Some(overlay_state) = app.try_state::<OverlayState>() {
+                overlay_state.mark_lucid_timer_active(true);
+            }
+            "Pomodoro started.".to_string()
+        }
+        "stop" | "pause" => {
+            run_qs_timer_ipc(&["pomodoroStop"]).await?;
+            if let Some(overlay_state) = app.try_state::<OverlayState>() {
+                overlay_state.mark_lucid_timer_active(false);
+            }
+            "Timer stopped.".to_string()
+        }
+        "skip" => {
+            run_qs_timer_ipc(&["pomodoroSkip"]).await?;
+            "Phase skipped.".to_string()
+        }
+        "add_5m" => {
+            run_qs_timer_ipc(&["pomodoroAdd", "5"]).await?;
+            "Added 5 min.".to_string()
+        }
+        "status" => {
+            let raw = run_qs_timer_ipc(&["status"]).await?;
+            if raw.is_empty() {
+                "Timer: idle".to_string()
+            } else {
+                format!("Timer: {}", raw)
+            }
+        }
+        other => return Err(format!("Unsupported timer command '{}'.", other)),
+    };
+
+    Ok(DirectControlStatus {
+        ok: true,
+        status_text,
+    })
 }
 
 #[cfg(test)]

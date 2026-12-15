@@ -119,6 +119,8 @@ pub fn run() {
             commands::focus::set_focus_mode,
             commands::actions::confirm_local_action,
             commands::actions::reject_local_action,
+            commands::actions::run_direct_media_control,
+            commands::actions::run_direct_timer_control,
             commands::proactive::trigger_proactive_test,
             commands::memory::list_memories,
             commands::memory::add_memory,

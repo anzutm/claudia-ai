@@ -46,12 +46,21 @@ pub struct OverlayStateSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PeekActionChip {
+    pub id: String,
+    pub label: String,
+    pub action_kind: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct PeekBubbleEvent {
     pub session_id: String,
     pub text: String,
     pub emotion: String,
     pub trigger_kind: String,
     pub auto_hide_secs: u64,
+    pub chips: Vec<PeekActionChip>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -530,7 +539,8 @@ pub async fn dispatch_peek_bubble(app: &AppHandle, event: PeekBubbleEvent, allow
 
     overlay_state.set_last_emotion(&event.emotion);
     let approx_lines = (event.text.chars().count().max(1) + 39) / 40;
-    let height_hint = (86 + approx_lines as u32 * 20).clamp(122, 220);
+    let chips_extra = if event.chips.is_empty() { 0 } else { 32 };
+    let height_hint = (86 + approx_lines as u32 * 20 + chips_extra).clamp(122, 230);
     let _ = apply_peek_ui_state(app, "bubble", Some(height_hint)).await;
     let _ = app.emit_to(PEEK_WINDOW_LABEL, EVENT_PEEK_BUBBLE, event);
 }
