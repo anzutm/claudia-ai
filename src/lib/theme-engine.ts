@@ -56,10 +56,10 @@ function emotionPalette(emotion: ClaudiaEmotion): {
       };
     case "thinking":
       return {
-        primary: "rgba(129, 187, 255, 0.105)",
-        border: "rgba(130, 176, 255, 0.20)",
-        ring: "#9bc2ff",
-        glow: "rgba(130, 176, 255, 0.22)",
+        primary: "rgba(228, 228, 231, 0.075)",
+        border: "rgba(228, 228, 231, 0.17)",
+        ring: "#e4e4e7",
+        glow: "rgba(228, 228, 231, 0.18)",
       };
     case "smug":
       return {
@@ -70,9 +70,9 @@ function emotionPalette(emotion: ClaudiaEmotion): {
       };
     case "worried":
       return {
-        primary: "rgba(156, 152, 214, 0.055)",
-        border: "rgba(156, 152, 214, 0.18)",
-        ring: "#b3b0de",
+        primary: "rgba(210, 210, 216, 0.04)",
+        border: "rgba(210, 210, 216, 0.12)",
+        ring: "#d4d4d8",
         glow: "rgba(156, 152, 214, 0.20)",
       };
     case "annoyed":
@@ -85,7 +85,7 @@ function emotionPalette(emotion: ClaudiaEmotion): {
     case "neutral":
     default:
       return {
-        primary: "rgba(126, 184, 244, 0.105)",
+        primary: "rgba(228, 228, 231, 0.085)",
         border: "rgba(255, 255, 255, 0.12)",
         ring: "var(--accent)",
         glow: "rgba(229, 229, 229, 0.16)",
@@ -96,11 +96,11 @@ function emotionPalette(emotion: ClaudiaEmotion): {
 function timeSecondaryTint(period: TimePeriod): string {
   switch (period) {
     case "morning":
-      return "rgba(165, 206, 245, 0.04)";
+      return "rgba(228, 228, 231, 0.035)";
     case "afternoon":
       return "rgba(220, 224, 232, 0.03)";
     case "dusk":
-      return "rgba(242, 186, 120, 0.045)";
+      return "rgba(229, 192, 123, 0.04)";
     case "night":
       return "rgba(135, 132, 196, 0.045)";
   }

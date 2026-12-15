@@ -1,6 +1,6 @@
 # Claudia
 
-A frosted-glass Linux desktop AI companion built with **Tauri v2 + Rust + Vanilla TypeScript + Vite**, featuring LINE-style multi-bubble chat, read-only Linux desktop context awareness, proactive check-ins, local long-term memory, expressive stickers, and multi-provider LLM support.
+A frosted-glass Linux desktop AI companion built with **Tauri v2 + Rust + Vanilla TypeScript + Vite**, featuring the neutral graphite Ambang interface, LINE-style multi-bubble chat, read-only Linux desktop context awareness, proactive check-ins, local long-term memory, expressive stickers, and multi-provider LLM support.
 
 > **Status:** Active development. Milestones M0–M10 are implemented with the Ambang interface. See the [acceptance checklist](docs/testing-checklist.md) for live verification.
 

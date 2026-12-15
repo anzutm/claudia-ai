@@ -40,6 +40,7 @@ function createCategorySelect(initialCategory: string): HTMLSelectElement {
   const select = document.createElement("select");
   select.className = "memory-select";
   select.setAttribute("aria-label", "Memory category");
+  select.classList.add("visually-hidden-select");
   for (const cat of CATEGORIES) {
     const opt = document.createElement("option");
     opt.value = cat;
@@ -148,6 +149,24 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   addForm.className = "memory-add-form";
 
   const categorySelect = createCategorySelect("preference");
+  const categoryPicker = document.createElement("div");
+  categoryPicker.className = "memory-category-picker";
+  categoryPicker.setAttribute("aria-label", "Choose memory category");
+
+  for (const category of CATEGORIES) {
+    const categoryButton = document.createElement("button");
+    categoryButton.type = "button";
+    categoryButton.className = "memory-category-option";
+    categoryButton.textContent = category;
+    categoryButton.setAttribute("aria-pressed", String(category === categorySelect.value));
+    categoryButton.addEventListener("click", () => {
+      categorySelect.value = category;
+      for (const button of categoryPicker.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button === categoryButton));
+      }
+    });
+    categoryPicker.append(categoryButton);
+  }
 
   const contentInput = document.createElement("input");
   contentInput.type = "text";
@@ -159,7 +178,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   addBtn.className = "pill-btn pill-btn-accent";
   addBtn.textContent = "Add";
 
-  addForm.append(categorySelect, contentInput, addBtn);
+  addForm.append(categorySelect, categoryPicker, contentInput, addBtn);
 
   // Filter Row
   const filterInput = document.createElement("input");
@@ -244,6 +263,22 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
         editRowTop.className = "memory-edit-controls";
 
         const editCat = createCategorySelect(item.category);
+        const editCategoryPicker = document.createElement("div");
+        editCategoryPicker.className = "memory-category-picker memory-category-picker-edit";
+        for (const category of CATEGORIES) {
+          const categoryButton = document.createElement("button");
+          categoryButton.type = "button";
+          categoryButton.className = "memory-category-option";
+          categoryButton.textContent = category;
+          categoryButton.setAttribute("aria-pressed", String(category === item.category));
+          categoryButton.addEventListener("click", () => {
+            editCat.value = category;
+            editCategoryPicker.querySelectorAll("button").forEach((button) => {
+              button.setAttribute("aria-pressed", String(button === categoryButton));
+            });
+          });
+          editCategoryPicker.append(categoryButton);
+        }
         const editImp = createImportanceSelect(item.importance);
 
         const saveEditBtn = document.createElement("button");
@@ -260,7 +295,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
           renderList();
         });
 
-        editRowTop.append(editCat, editImp, saveEditBtn, cancelEditBtn);
+        editRowTop.append(editCat, editCategoryPicker, editImp, saveEditBtn, cancelEditBtn);
 
         const editInput = document.createElement("input");
         editInput.type = "text";
