@@ -18,6 +18,9 @@ use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::persona::{build_claudia_system_prompt, build_proactive_trigger_prompt};
 use crate::llm::{build_active_provider, Emotion, LlmMessage, LlmRequest, MessageRole};
+use crate::overlay::{
+    dispatch_peek_bubble, emit_emotion_changed, OverlayState, PeekBubbleEvent,
+};
 use crate::profile::{load_or_create_profile, UserProfile};
 use crate::resource_guard::{
     apply_guard_transition_effects, detector::detect_heavy_workload, ResourceGuardState,
@@ -173,6 +176,21 @@ pub async fn dispatch_proactive_trigger(
     };
 
     let _ = app.emit(EVENT_PROACTIVE_MESSAGE, event.clone());
+    emit_emotion_changed(app, &event.emotion);
+
+    let summary = bubbles.join(" ");
+    dispatch_peek_bubble(
+        app,
+        PeekBubbleEvent {
+            session_id: event.session_id.clone(),
+            text: summary.clone(),
+            emotion: event.emotion.clone(),
+            trigger_kind: "proactive".to_string(),
+            auto_hide_secs: cfg.overlay.auto_hide_bubble_secs,
+        },
+        false,
+    )
+    .await;
 
     let is_hidden = app
         .get_webview_window("main")
@@ -181,7 +199,6 @@ pub async fn dispatch_proactive_trigger(
         .unwrap_or(false);
 
     if is_hidden && desktop_notifications {
-        let summary = bubbles.join(" ");
         send_desktop_notification("Claudia", &summary).await;
     }
 
@@ -214,6 +231,45 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
 
                 if let Some((snapshot, entered)) = guard_state.evaluate_tick(&guard_cfg, signal) {
                     let _ = apply_guard_transition_effects(&app, &guard_cfg, snapshot, entered).await;
+                }
+            }
+
+            if let Some(overlay_state) = app.try_state::<OverlayState>() {
+                if overlay_state.is_lucid_timer_tracked() {
+                    let mut cmd = Command::new("qs");
+                    cmd.args(["ipc", "call", "timer", "status"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true);
+                    if let Ok(Ok(out)) =
+                        tokio::time::timeout(Duration::from_millis(800), cmd.output()).await
+                    {
+                        if out.status.success() {
+                            let st = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+                            if st == "idle" || st.contains("idle") {
+                                overlay_state.mark_lucid_timer_active(false);
+                                let auto_hide = app
+                                    .try_state::<ConfigState>()
+                                    .and_then(|c| c.snapshot().ok())
+                                    .map(|c| c.overlay.auto_hide_bubble_secs)
+                                    .unwrap_or(10);
+                                dispatch_peek_bubble(
+                                    &app,
+                                    PeekBubbleEvent {
+                                        session_id: String::new(),
+                                        text: "Timer Lucid selesai! Mau istirahat sebentar dulu?"
+                                            .to_string(),
+                                        emotion: "happy".to_string(),
+                                        trigger_kind: "timer_done".to_string(),
+                                        auto_hide_secs: auto_hide,
+                                    },
+                                    false,
+                                )
+                                .await;
+                            }
+                        }
+                    }
                 }
             }
 

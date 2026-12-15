@@ -24,6 +24,20 @@
         "alwaysOnTop": true,
         "resizable": true,
         "skipTaskbar": true
+      },
+      {
+        "label": "peek",
+        "title": "Claudia Peek",
+        "url": "peek.html",
+        "width": 68,
+        "height": 68,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {

@@ -32,12 +32,20 @@ pub fn match_heavy_process(proc_names: &[&str], patterns: &[String]) -> Option<S
         if proc_lower.is_empty() {
             continue;
         }
+        let proc_no_exe = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
+
         for pat in patterns {
             let pat_lower = pat.trim().to_ascii_lowercase();
             if pat_lower.is_empty() {
                 continue;
             }
-            if proc_lower == pat_lower || proc_lower.contains(&pat_lower) {
+            let matched = if pat_lower.ends_with('_') || pat_lower.ends_with('-') {
+                proc_lower.starts_with(&pat_lower)
+            } else {
+                proc_lower == pat_lower || proc_no_exe == pat_lower
+            };
+
+            if matched {
                 return Some(raw_proc.trim().to_string());
             }
         }
@@ -188,6 +196,8 @@ mod tests {
             "wine".to_string(),
             "steam_app_".to_string(),
             "blender".to_string(),
+            "resolve".to_string(),
+            "obs".to_string(),
         ];
 
         assert_eq!(
@@ -198,7 +208,17 @@ mod tests {
             match_heavy_process(&["steam_app_123456"], &patterns),
             Some("steam_app_123456".to_string())
         );
-        assert_eq!(match_heavy_process(&["firefox", "kitty", "bash"], &patterns), None);
+        assert_eq!(
+            match_heavy_process(&["wine.exe"], &patterns),
+            Some("wine.exe".to_string())
+        );
+        assert_eq!(
+            match_heavy_process(
+                &["systemd-resolve", "obsidian", "firefox", "kitty", "bash"],
+                &patterns
+            ),
+            None
+        );
     }
 
     #[test]

@@ -1,10 +1,22 @@
 import { defineConfig } from "vite";
 // @ts-expect-error type error without @types/node package
+import { resolve } from "node:path";
+// @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  build: {
+    rollupOptions: {
+      input: {
+        // @ts-expect-error import.meta.dirname provided by Node/Vite runtime
+        main: resolve(import.meta.dirname, "index.html"),
+        // @ts-expect-error import.meta.dirname provided by Node/Vite runtime
+        peek: resolve(import.meta.dirname, "peek.html"),
+      },
+    },
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

@@ -498,6 +498,11 @@ textarea:focus-visible {
   background: var(--online-bg);
 }
 
+.icon-btn.is-overlay-active {
+  color: var(--accent);
+  background: var(--accent-hover);
+}
+
 .icon-btn.is-guard-off {
   color: var(--text-secondary);
   opacity: 0.52;

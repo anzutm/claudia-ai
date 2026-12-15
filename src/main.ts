@@ -37,15 +37,19 @@ import {
   setApiKey,
   setDynamicTint,
   setFocusMode,
+  setOverlayEnabled,
   setResourceGuardMode,
   updateMemory,
   updateProviderSettings,
   type ApiKeyStatus,
+  type EmotionChangedEvent,
   type FocusSnapshot,
   type MessageRecord,
+  type OverlayStateSnapshot,
   type ProactiveMessageEvent,
   type ProviderSettingsPayload,
   type ResourceGuardSnapshot,
+  type SendMessagePayload,
   type StreamBubbleEvent,
   type ToolStatusEvent,
 } from "./lib/ipc";
@@ -104,6 +108,15 @@ async function bootstrap(): Promise<void> {
     reason: null,
     vram_unloaded: false,
     updated_at_ms: 0,
+  };
+  let currentOverlayState: OverlayStateSnapshot = {
+    enabled: true,
+    mode: "pill",
+    auto_hide_bubble_secs: 10,
+    ui_state: "idle",
+    suppressed_by_guard: false,
+    visible: false,
+    emotion: "neutral",
   };
   let currentEmotion = "neutral";
   let dynamicTintEnabled = true;
@@ -209,6 +222,11 @@ async function bootstrap(): Promise<void> {
     sidebarController.setResourceGuardState(snapshot);
   };
 
+  const applyOverlaySnapshot = (snapshot: OverlayStateSnapshot) => {
+    currentOverlayState = snapshot;
+    headerController.setOverlayState(snapshot);
+  };
+
   const syncFocusExpiryTimer = () => {
     const needsTimer = currentFocusState.enabled && currentFocusState.until_timestamp !== null;
     if (needsTimer && focusPollTimerId === null) {
@@ -292,6 +310,7 @@ async function bootstrap(): Promise<void> {
             }
           : null,
         streamId,
+        source: "main",
       });
 
       activeSessionId = response.session_id;
@@ -383,6 +402,19 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const handleToggleOverlay = async () => {
+    try {
+      const next = await setOverlayEnabled(!currentOverlayState.enabled);
+      applyOverlaySnapshot(next);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      chatFeedController.showError(message, {
+        canRetry: false,
+        showApiKeyButton: false,
+      });
+    }
+  };
+
   const handleToggleResourceGuard = async (manualOff: boolean) => {
     let targetMode: "auto" | "manual_on" | "manual_off";
     if (manualOff) {
@@ -454,6 +486,9 @@ async function bootstrap(): Promise<void> {
     onToggleSound: () => {
       const muted = sfx.toggleMuted();
       headerController.setSoundMuted(muted);
+    },
+    onToggleOverlay: () => {
+      void handleToggleOverlay();
     },
     onToggleResourceGuard: (manualOff) => {
       void handleToggleResourceGuard(manualOff);
@@ -605,6 +640,34 @@ async function bootstrap(): Promise<void> {
     applyResourceGuardSnapshot(event.payload);
   });
 
+  void listen<OverlayStateSnapshot>("claudia://overlay-changed", (event) => {
+    applyOverlaySnapshot(event.payload);
+  });
+
+  void listen<EmotionChangedEvent>("claudia://emotion-changed", (event) => {
+    syncExpression(event.payload.emotion);
+  });
+
+  void listen<SendMessagePayload>("claudia://chat-synced", (event) => {
+    const payload = event.payload;
+    if (activeSessionId && payload.session_id !== activeSessionId) {
+      return;
+    }
+    chatFeedController.appendMessage(payload.user_message);
+    for (const msg of payload.assistant_messages) {
+      chatFeedController.appendMessage(msg);
+    }
+    syncExpression(payload.emotion);
+    if (payload.auto_executed_action) {
+      chatFeedController.appendAutoActionNotice(payload.auto_executed_action);
+    } else if (payload.pending_action) {
+      chatFeedController.appendActionCard(payload.pending_action);
+    }
+    if (payload.ambient_preview) {
+      sidebarController.updateContextPreview(payload.ambient_preview);
+    }
+  });
+
   void listen<ProactiveMessageEvent>("claudia://proactive-message", (event) => {
     const payload = event.payload;
     if (activeSessionId && payload.session_id !== activeSessionId) {
@@ -676,6 +739,7 @@ async function bootstrap(): Promise<void> {
       provider_settings: providerSettings,
       focus_state: focusSnapshot,
       resource_guard_state: guardSnapshot,
+      overlay_state: overlaySnapshot,
       chat_history: history,
     } = boot;
 
@@ -685,6 +749,7 @@ async function bootstrap(): Promise<void> {
     sidebarController.setDynamicTintEnabled(dynamicTintEnabled);
     applyFocusSnapshot(focusSnapshot);
     applyResourceGuardSnapshot(guardSnapshot);
+    applyOverlaySnapshot(overlaySnapshot);
 
     sidebarController.setModelName(providerSettings.active_model_display, `Config: ${configPath}`);
     sidebarController.setContextEnabled(config.context.enabled);

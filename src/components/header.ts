@@ -1,10 +1,15 @@
-import type { FocusSnapshot, ResourceGuardSnapshot } from "../lib/ipc";
+import type {
+  FocusSnapshot,
+  OverlayStateSnapshot,
+  ResourceGuardSnapshot,
+} from "../lib/ipc";
 
 export interface HeaderActions {
   onToggleSidebar: () => void;
   onOpenSearch: () => void;
   onOpenMemory: () => void;
   onToggleSound: () => void;
+  onToggleOverlay: () => void;
   onToggleResourceGuard: (manualOff: boolean) => void;
   onToggleFocus: (indefinite: boolean) => void;
   onResetSession: () => void;
@@ -15,6 +20,7 @@ export interface HeaderActions {
 export interface HeaderController {
   element: HTMLElement;
   setApiKeyConfigured: (configured: boolean) => void;
+  setOverlayState: (state: OverlayStateSnapshot) => void;
   setResourceGuardState: (state: ResourceGuardSnapshot) => void;
   setFocusState: (state: FocusSnapshot) => void;
   setSoundMuted: (muted: boolean) => void;
@@ -113,6 +119,17 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
   );
   soundBtn.setAttribute("aria-pressed", "true");
 
+  const overlayBtn = createActionButton(
+    "Peek Mode: On (click to hide floating companion)",
+    "Toggle Peek Mode",
+    `<svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="2.2" stroke="currentColor" stroke-width="1.4"/>
+      <circle cx="10.5" cy="9.5" r="1.9" fill="currentColor"/>
+    </svg>`,
+    () => actionsConfig.onToggleOverlay(),
+  );
+  overlayBtn.setAttribute("aria-pressed", "true");
+
   const guardBtn = createActionButton(
     "Gaming Mode: Auto (idle) — Click: Force On · Shift+Click: Disable",
     "Toggle Gaming / Resource Guard Mode",
@@ -179,6 +196,7 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
     searchBtn,
     memoryBtn,
     soundBtn,
+    overlayBtn,
     guardBtn,
     focusBtn,
     resetBtn,
@@ -191,6 +209,17 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
     element: header,
     setApiKeyConfigured(configured: boolean) {
       keyDot.classList.toggle("is-hidden", configured);
+    },
+    setOverlayState(state: OverlayStateSnapshot) {
+      overlayBtn.classList.toggle("is-overlay-active", state.enabled);
+      overlayBtn.setAttribute("aria-pressed", String(state.enabled));
+      if (!state.enabled) {
+        overlayBtn.title = "Peek Mode: Off (click to enable floating companion)";
+      } else if (state.suppressed_by_guard) {
+        overlayBtn.title = "Peek Mode: Paused during Gaming Mode (click to disable)";
+      } else {
+        overlayBtn.title = "Peek Mode: On (click to hide floating companion)";
+      }
     },
     setResourceGuardState(state: ResourceGuardSnapshot) {
       guardBtn.classList.toggle("is-guard-active", state.active);

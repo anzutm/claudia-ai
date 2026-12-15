@@ -27,11 +27,13 @@ use crate::llm::{
 use crate::memory::extractor::{spawn_background_memory_extraction, MemoryExtractionState};
 use crate::memory::select_relevant_memories;
 use crate::memory::summarizer::spawn_background_rolling_summary_if_needed;
+use crate::overlay::emit_emotion_changed;
 use crate::profile::load_or_create_profile;
 use crate::secrets::resolve_openai_api_key;
 
 pub const EVENT_STREAM_BUBBLE: &str = "claudia://stream-bubble";
 pub const EVENT_TOOL_STATUS: &str = "claudia://tool-status";
+pub const EVENT_CHAT_SYNCED: &str = "claudia://chat-synced";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamBubbleEvent {
@@ -128,6 +130,7 @@ pub async fn send_message(
     clipboard_text: Option<String>,
     image: Option<ImageAttachmentInput>,
     stream_id: Option<String>,
+    source: Option<String>,
     config_state: State<'_, ConfigState>,
     db: State<'_, DbState>,
     action_store: State<'_, PendingActionStore>,
@@ -278,6 +281,9 @@ pub async fn send_message(
         temperature: llm_config.temperature,
     };
 
+    let from_peek = source.as_deref() == Some("peek");
+    let stream_target = if from_peek { "peek" } else { "main" };
+
     let clean_stream_id = stream_id
         .as_deref()
         .map(str::trim)
@@ -289,6 +295,7 @@ pub async fn send_message(
         is_local_ollama,
         &request,
         clean_stream_id.as_deref(),
+        stream_target,
         &app,
     )
     .await
@@ -312,7 +319,8 @@ pub async fn send_message(
                     if cfg.actions.auto_allow_read_tools
                         || cfg.actions.is_always_allowed(validated.action_type())
                     {
-                        let _ = app.emit(
+                        let _ = app.emit_to(
+                            stream_target,
                             EVENT_TOOL_STATUS,
                             ToolStatusEvent {
                                 stream_id: clean_stream_id.clone(),
@@ -355,6 +363,7 @@ pub async fn send_message(
                             is_local_ollama,
                             &request,
                             clean_stream_id.as_deref(),
+                            stream_target,
                             &app,
                         )
                         .await
@@ -373,7 +382,8 @@ pub async fn send_message(
                         pending_action = action_store.try_enqueue(&req, &cfg.actions);
                     }
                 } else if cfg.actions.is_always_allowed(validated.action_type()) {
-                    let _ = app.emit(
+                    let _ = app.emit_to(
+                        stream_target,
                         EVENT_TOOL_STATUS,
                         ToolStatusEvent {
                             stream_id: clean_stream_id.clone(),
@@ -437,15 +447,22 @@ pub async fn send_message(
         );
     }
 
-    Ok(SendMessagePayload {
+    let payload = SendMessagePayload {
         session_id,
         user_message,
         assistant_messages,
-        emotion: emotion_str,
+        emotion: emotion_str.clone(),
         pending_action,
         auto_executed_action,
         ambient_preview,
-    })
+    };
+
+    emit_emotion_changed(&app, &emotion_str);
+    if from_peek {
+        let _ = app.emit_to("main", EVENT_CHAT_SYNCED, payload.clone());
+    }
+
+    Ok(payload)
 }
 
 fn is_read_synthesis_tool(action: &ValidatedAction) -> bool {
@@ -476,6 +493,7 @@ async fn run_llm_turn(
     is_local_ollama: bool,
     request: &LlmRequest,
     stream_id: Option<&str>,
+    stream_target: &str,
     app: &AppHandle,
 ) -> Result<ClaudiaReply, LlmError> {
     if is_local_ollama {
@@ -490,10 +508,12 @@ async fn run_llm_turn(
 
         if let Some(sid) = stream_id {
             let sid_owned = sid.to_string();
+            let target_owned = stream_target.to_string();
             let app_stream = app.clone();
             ollama_provider
                 .generate_with_stream(request, move |chunk| {
-                    let _ = app_stream.emit(
+                    let _ = app_stream.emit_to(
+                        target_owned.as_str(),
                         EVENT_STREAM_BUBBLE,
                         StreamBubbleEvent {
                             stream_id: sid_owned.clone(),

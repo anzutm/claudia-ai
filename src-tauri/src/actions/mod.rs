@@ -19,6 +19,7 @@ use crate::db::queries::{get_active_session, insert_message};
 use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::ToolRequest;
+use crate::overlay::{dispatch_peek_bubble, OverlayState, PeekBubbleEvent};
 use crate::proactive::{ProactiveMessageEvent, EVENT_PROACTIVE_MESSAGE};
 use tauri::Emitter;
 use validator::{validate_tool_request, PomodoroCommand, ValidatedAction};
@@ -230,6 +231,9 @@ pub async fn execute_validated_action(
         } => {
             let seconds_arg = timer_minutes_to_seconds_arg(duration_mins);
             if run_qs_timer_ipc(&["start", &seconds_arg]).await.is_ok() {
+                if let Some(overlay_state) = app.try_state::<OverlayState>() {
+                    overlay_state.mark_lucid_timer_active(true);
+                }
                 return Ok(format!(
                     "Lucid timer set: {} ({} min).",
                     label, duration_mins
@@ -243,7 +247,7 @@ pub async fn execute_validated_action(
 
                 let notice = format!("Timer selesai: {} ({} menit).", timer_label, duration_mins);
 
-                if let Some(db_state) = app_clone.try_state::<DbState>() {
+                let peek_session_id = if let Some(db_state) = app_clone.try_state::<DbState>() {
                     if let Ok(conn) = db_state.0.lock() {
                         if let Ok(session) = get_active_session(&conn) {
                             if let Ok(saved) = insert_message(
@@ -259,15 +263,39 @@ pub async fn execute_validated_action(
                                 None,
                             ) {
                                 let event = ProactiveMessageEvent {
-                                    session_id: session.id,
+                                    session_id: session.id.clone(),
                                     messages: vec![saved],
                                     emotion: "happy".to_string(),
                                     trigger_kind: "timer".to_string(),
                                 };
                                 let _ = app_clone.emit(EVENT_PROACTIVE_MESSAGE, event);
+                                Some(session.id)
+                            } else {
+                                None
                             }
+                        } else {
+                            None
                         }
+                    } else {
+                        None
                     }
+                } else {
+                    None
+                };
+
+                if let Some(session_id) = peek_session_id {
+                    dispatch_peek_bubble(
+                        &app_clone,
+                        PeekBubbleEvent {
+                            session_id,
+                            text: notice.clone(),
+                            emotion: "happy".to_string(),
+                            trigger_kind: "timer_done".to_string(),
+                            auto_hide_secs: 10,
+                        },
+                        false,
+                    )
+                    .await;
                 }
 
                 let mut notify_cmd = Command::new("notify-send");

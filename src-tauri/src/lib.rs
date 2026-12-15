@@ -6,6 +6,7 @@ mod db;
 mod focus;
 mod llm;
 mod memory;
+mod overlay;
 mod proactive;
 mod profile;
 mod resource_guard;
@@ -19,6 +20,7 @@ use focus::FocusState;
 use llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
 use memory::extractor::MemoryExtractionState;
 use memory::summarizer::SummarizationState;
+use overlay::{sync_peek_visibility, OverlayState};
 use resource_guard::ResourceGuardState;
 use tauri::{Manager, WindowEvent};
 
@@ -56,6 +58,7 @@ pub fn run() {
             app.manage(OllamaProcessManager::default());
             app.manage(AmbientContextCache::default());
             app.manage(ResourceGuardState::default());
+            app.manage(OverlayState::default());
 
             if let Some(base_url) = startup_ollama_url {
                 let app_handle = app.handle().clone();
@@ -69,6 +72,14 @@ pub fn run() {
 
             tray::setup_tray(app.handle())?;
             proactive::spawn_proactive_watcher(app.handle().clone());
+
+            {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    sync_peek_visibility(&app_handle).await;
+                });
+            }
 
             if start_hidden {
                 if let Some(main_window) = app.get_webview_window("main") {
@@ -123,6 +134,11 @@ pub fn run() {
             commands::resource_guard::get_resource_guard_state,
             commands::resource_guard::set_resource_guard_mode,
             commands::resource_guard::set_dynamic_tint,
+            commands::overlay::get_overlay_state,
+            commands::overlay::set_overlay_enabled,
+            commands::overlay::set_peek_ui_state,
+            commands::overlay::open_main_from_peek,
+            commands::overlay::toggle_peek_quick_ask,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

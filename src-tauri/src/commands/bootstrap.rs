@@ -8,6 +8,7 @@ use crate::db::queries::{get_active_session, load_recent_messages};
 use crate::db::DbState;
 use crate::focus::{FocusSnapshot, FocusState};
 use crate::llm::persona::build_welcome_greeting;
+use crate::overlay::{OverlayState, OverlayStateSnapshot};
 use crate::profile::load_or_create_profile;
 use crate::resource_guard::{ResourceGuardSnapshot, ResourceGuardState};
 use crate::secrets::{get_api_key_status_info, ApiKeyStatus};
@@ -20,6 +21,7 @@ pub struct BootstrapAppStatePayload {
     pub provider_settings: ProviderSettingsPayload,
     pub focus_state: FocusSnapshot,
     pub resource_guard_state: ResourceGuardSnapshot,
+    pub overlay_state: OverlayStateSnapshot,
     pub chat_history: ChatHistoryPayload,
 }
 
@@ -30,6 +32,7 @@ pub fn bootstrap_app_state(
     db: State<'_, DbState>,
     focus_state: State<'_, FocusState>,
     guard_state: State<'_, ResourceGuardState>,
+    overlay_state: State<'_, OverlayState>,
 ) -> Result<BootstrapAppStatePayload, String> {
     let config = config_state.snapshot()?;
     let config_path = config_state.path.to_string_lossy().into_owned();
@@ -37,6 +40,7 @@ pub fn bootstrap_app_state(
     let provider_settings = build_provider_payload(&config)?;
     let focus_snapshot = focus_state.snapshot()?;
     let resource_guard_state = guard_state.snapshot();
+    let overlay_snapshot = overlay_state.snapshot(&config.overlay);
 
     let chat_history = {
         let conn = db
@@ -62,6 +66,7 @@ pub fn bootstrap_app_state(
         provider_settings,
         focus_state: focus_snapshot,
         resource_guard_state,
+        overlay_state: overlay_snapshot,
         chat_history,
     })
 }

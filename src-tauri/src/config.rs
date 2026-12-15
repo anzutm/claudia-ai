@@ -317,6 +317,35 @@ impl Default for ResourceGuardConfig {
     }
 }
 
+fn default_overlay_mode() -> String {
+    "pill".to_string()
+}
+
+fn default_auto_hide_bubble_secs() -> u64 {
+    10
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_overlay_mode")]
+    pub mode: String,
+    #[serde(default = "default_auto_hide_bubble_secs")]
+    pub auto_hide_bubble_secs: u64,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: default_overlay_mode(),
+            auto_hide_bubble_secs: default_auto_hide_bubble_secs(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
@@ -330,6 +359,7 @@ pub struct AppConfig {
     pub memory: MemoryConfig,
     pub openai_compat: OpenAiCompatConfig,
     pub resource_guard: ResourceGuardConfig,
+    pub overlay: OverlayConfig,
 }
 
 pub struct ConfigState {
@@ -549,5 +579,8 @@ allowed_apps = ["kitty"]
             .fullscreen_ignore_classes
             .iter()
             .any(|c| c == "firefox"));
+        assert!(parsed.overlay.enabled);
+        assert_eq!(parsed.overlay.mode, "pill");
+        assert_eq!(parsed.overlay.auto_hide_bubble_secs, 10);
     }
 }

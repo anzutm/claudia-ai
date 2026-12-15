@@ -80,6 +80,12 @@ export interface ResourceGuardConfig {
   pause_background_llm: boolean;
 }
 
+export interface OverlayConfig {
+  enabled: boolean;
+  mode: "pill" | "events_only" | string;
+  auto_hide_bubble_secs: number;
+}
+
 export interface AppConfig {
   window: WindowConfig;
   appearance: AppearanceConfig;
@@ -91,6 +97,7 @@ export interface AppConfig {
   memory: MemoryConfig;
   openai_compat: OpenAiCompatConfig;
   resource_guard: ResourceGuardConfig;
+  overlay: OverlayConfig;
 }
 
 export interface ApiKeyStatus {
@@ -171,7 +178,30 @@ export interface BootstrapAppStatePayload {
   provider_settings: ProviderSettingsPayload;
   focus_state: FocusSnapshot;
   resource_guard_state: ResourceGuardSnapshot;
+  overlay_state: OverlayStateSnapshot;
   chat_history: ChatHistoryPayload;
+}
+
+export interface OverlayStateSnapshot {
+  enabled: boolean;
+  mode: "pill" | "events_only" | string;
+  auto_hide_bubble_secs: number;
+  ui_state: "idle" | "bubble" | "quick_ask" | string;
+  suppressed_by_guard: boolean;
+  visible: boolean;
+  emotion: string;
+}
+
+export interface PeekBubbleEvent {
+  session_id: string;
+  text: string;
+  emotion: string;
+  trigger_kind: string;
+  auto_hide_secs: number;
+}
+
+export interface EmotionChangedEvent {
+  emotion: string;
 }
 
 export interface FocusSnapshot {
@@ -307,6 +337,7 @@ export interface SendMessageOptions {
   clipboardText?: string | null;
   image?: ImageAttachmentInput | null;
   streamId?: string | null;
+  source?: "main" | "peek" | null;
 }
 
 export async function bootstrapAppState(historyLimit?: number): Promise<BootstrapAppStatePayload> {
@@ -357,6 +388,7 @@ export async function sendMessage(options: SendMessageOptions): Promise<SendMess
     clipboardText: options.clipboardText ?? null,
     image: options.image ?? null,
     streamId: options.streamId ?? null,
+    source: options.source ?? null,
   });
 }
 
@@ -498,4 +530,36 @@ export async function setResourceGuardMode(
 
 export async function setDynamicTint(enabled: boolean): Promise<AppConfig> {
   return invoke<AppConfig>("set_dynamic_tint", { enabled });
+}
+
+export async function getOverlayState(): Promise<OverlayStateSnapshot> {
+  return invoke<OverlayStateSnapshot>("get_overlay_state");
+}
+
+export async function setOverlayEnabled(
+  enabled: boolean,
+  mode?: "pill" | "events_only" | null,
+): Promise<OverlayStateSnapshot> {
+  return invoke<OverlayStateSnapshot>("set_overlay_enabled", {
+    enabled,
+    mode: mode ?? null,
+  });
+}
+
+export async function setPeekUiState(
+  state: "idle" | "bubble" | "quick_ask",
+  heightHint?: number | null,
+): Promise<OverlayStateSnapshot> {
+  return invoke<OverlayStateSnapshot>("set_peek_ui_state", {
+    state,
+    heightHint: heightHint ?? null,
+  });
+}
+
+export async function openMainFromPeek(): Promise<void> {
+  return invoke<void>("open_main_from_peek");
+}
+
+export async function togglePeekQuickAsk(): Promise<void> {
+  return invoke<void>("toggle_peek_quick_ask");
 }

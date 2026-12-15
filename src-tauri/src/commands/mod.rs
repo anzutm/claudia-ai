@@ -4,6 +4,7 @@ pub mod chat;
 pub mod context;
 pub mod focus;
 pub mod memory;
+pub mod overlay;
 pub mod proactive;
 pub mod provider;
 pub mod resource_guard;

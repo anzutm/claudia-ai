@@ -7,8 +7,12 @@ use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::config::ResourceGuardConfig;
+use crate::config::{ConfigState, ResourceGuardConfig};
 use crate::llm::ollama_manager::OllamaProcessManager;
+use crate::overlay::{
+    dispatch_peek_bubble, is_main_window_focused, should_emit_gaming_exit_greeting,
+    sync_peek_visibility, OverlayState, PeekBubbleEvent,
+};
 use state_machine::{GuardMode, ResourceGuardTracker};
 
 pub const EVENT_RESOURCE_GUARD_CHANGED: &str = "claudia://resource-guard-changed";
@@ -27,6 +31,8 @@ struct GuardInner {
     tracker: ResourceGuardTracker,
     vram_unloaded: bool,
     updated_at_ms: i64,
+    entered_at_ms: Option<i64>,
+    last_completed_session_ms: Option<i64>,
 }
 
 pub struct ResourceGuardState {
@@ -94,8 +100,15 @@ impl ResourceGuardState {
             .map_err(|_| "Resource guard lock poisoned".to_string())?;
 
         let outcome = guard.tracker.set_mode(mode, cfg, now_ms);
-        if !outcome.active {
+        if outcome.entered {
+            guard.entered_at_ms = Some(now_ms);
+            guard.last_completed_session_ms = None;
+        } else if !outcome.active {
             guard.vram_unloaded = false;
+            guard.last_completed_session_ms = guard
+                .entered_at_ms
+                .take()
+                .map(|started| now_ms.saturating_sub(started));
         }
         guard.updated_at_ms = now_ms;
 
@@ -122,8 +135,15 @@ impl ResourceGuardState {
         if !outcome.changed {
             return None;
         }
-        if !outcome.active {
+        if outcome.entered {
+            guard.entered_at_ms = Some(now_ms);
+            guard.last_completed_session_ms = None;
+        } else if !outcome.active {
             guard.vram_unloaded = false;
+            guard.last_completed_session_ms = guard
+                .entered_at_ms
+                .take()
+                .map(|started| now_ms.saturating_sub(started));
         }
         guard.updated_at_ms = now_ms;
 
@@ -137,6 +157,13 @@ impl ResourceGuardState {
             },
             outcome.entered,
         ))
+    }
+
+    pub fn take_last_completed_session_ms(&self) -> Option<i64> {
+        self.inner
+            .write()
+            .ok()
+            .and_then(|mut guard| guard.last_completed_session_ms.take())
     }
 
     pub fn mark_vram_unloaded(&self, unloaded: bool) -> ResourceGuardSnapshot {
@@ -176,5 +203,41 @@ pub async fn apply_guard_transition_effects(
     }
 
     let _ = app.emit(EVENT_RESOURCE_GUARD_CHANGED, snapshot.clone());
+
+    if let Some(overlay_state) = app.try_state::<OverlayState>() {
+        overlay_state.set_suppressed_by_guard(snapshot.active);
+        sync_peek_visibility(app).await;
+
+        if !snapshot.active {
+            let duration_ms = app
+                .try_state::<ResourceGuardState>()
+                .and_then(|s| s.take_last_completed_session_ms())
+                .unwrap_or(0);
+            if let Some(cfg_state) = app.try_state::<ConfigState>() {
+                if let Ok(full_cfg) = cfg_state.snapshot() {
+                    if should_emit_gaming_exit_greeting(
+                        duration_ms,
+                        &full_cfg.overlay,
+                        is_main_window_focused(app),
+                    ) {
+                        dispatch_peek_bubble(
+                            app,
+                            PeekBubbleEvent {
+                                session_id: String::new(),
+                                text: "Seru mainnya? Aku udah balik standby nih kalau butuh apa-apa."
+                                    .to_string(),
+                                emotion: "happy".to_string(),
+                                trigger_kind: "gaming_exit".to_string(),
+                                auto_hide_secs: full_cfg.overlay.auto_hide_bubble_secs,
+                            },
+                            false,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
     snapshot
 }

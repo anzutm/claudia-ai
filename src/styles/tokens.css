@@ -2,19 +2,19 @@
   color-scheme: dark;
 
   /* Permukaan */
-  --bg-main: rgba(20, 20, 20, 0.86);
-  --bg-sidebar: rgba(27, 27, 27, 0.86);
-  --bg-card: rgba(35, 35, 35, 0.80);
-  --bubble-claudia: rgba(38, 38, 38, 0.88);
-  --bg-input: rgba(32, 32, 32, 0.86);
-  --bg-code: rgba(14, 14, 14, 0.90);
+  --bg-main: rgba(18, 18, 18, 0.50);
+  --bg-sidebar: rgba(24, 24, 24, 0.56);
+  --bg-card: rgba(32, 32, 32, 0.44);
+  --bubble-claudia: rgba(34, 34, 34, 0.54);
+  --bg-input: rgba(28, 28, 28, 0.54);
+  --bg-code: rgba(14, 14, 14, 0.68);
   --bg-solid: #202020;
-  --bg-modal: rgba(25, 25, 25, 0.94);
-  --overlay: rgba(10, 10, 10, 0.68);
+  --bg-modal: rgba(24, 24, 24, 0.80);
+  --overlay: rgba(10, 10, 10, 0.56);
 
   /* Border */
-  --border-input: rgba(255, 255, 255, 0.14);
-  --border-divider: rgba(255, 255, 255, 0.09);
+  --border-input: rgba(255, 255, 255, 0.16);
+  --border-divider: rgba(255, 255, 255, 0.10);
 
   /* Teks */
   --text-primary: #ededed;
@@ -31,7 +31,7 @@
   --quote-user-bg: color-mix(in srgb, var(--accent-text) 14%, transparent);
   --quote-user-border: color-mix(in srgb, var(--accent-text) 22%, transparent);
   --quote-user-text: color-mix(in srgb, var(--accent-text) 80%, transparent);
-  --quote-claudia-bg: rgba(20, 20, 20, 0.45);
+  --quote-claudia-bg: rgba(20, 20, 20, 0.36);
 
   /* Status */
   --online-text: #6fe3c8;
