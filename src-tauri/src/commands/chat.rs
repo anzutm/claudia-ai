@@ -462,12 +462,12 @@ fn is_read_synthesis_tool(action: &ValidatedAction) -> bool {
 
 fn tool_status_label(action: &ValidatedAction) -> &'static str {
     match action {
-        ValidatedAction::WebSearch { .. } => "Claudia sedang mencari info",
-        ValidatedAction::ReadClipboard => "Membaca clipboard",
+        ValidatedAction::WebSearch { .. } => "Claudia is searching",
+        ValidatedAction::ReadClipboard => "Reading clipboard",
         ValidatedAction::SetTimer { .. } | ValidatedAction::PomodoroControl { .. } => {
-            "Menyetel timer Lucid"
+            "Setting Lucid timer"
         }
-        _ => "Menjalankan aksi lokal",
+        _ => "Running local action",
     }
 }
 

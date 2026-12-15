@@ -61,33 +61,33 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
   dialog.className = "modal-card modal-card-wide";
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Cari Riwayat Obrolan");
+  dialog.setAttribute("aria-label", "Search Chat History");
 
   const head = document.createElement("div");
   head.className = "modal-head";
 
   const title = document.createElement("h2");
   title.className = "modal-title";
-  title.textContent = "Cari Riwayat Obrolan";
+  title.textContent = "Search Chat History";
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "icon-btn";
   closeBtn.textContent = "×";
-  closeBtn.title = "Tutup (Esc)";
-  closeBtn.setAttribute("aria-label", "Tutup pencarian");
+  closeBtn.title = "Close (Esc)";
+  closeBtn.setAttribute("aria-label", "Close search");
 
   head.append(title, closeBtn);
 
   const searchInput = document.createElement("input");
   searchInput.type = "search";
   searchInput.className = "modal-input";
-  searchInput.placeholder = "Cari kata kunci di sesi obrolan saat ini (Ctrl+F)…";
-  searchInput.setAttribute("aria-label", "Kata kunci pencarian riwayat");
+  searchInput.placeholder = "Search keywords in current chat session (Ctrl+F)…";
+  searchInput.setAttribute("aria-label", "Search chat history keywords");
 
   const statusText = document.createElement("p");
   statusText.className = "modal-helper";
-  statusText.textContent = "Ketik kata kunci untuk mencari pesan lalu klik untuk melompat ke sana.";
+  statusText.textContent = "Type a keyword to search messages and click a result to jump there.";
 
   const resultsList = document.createElement("div");
   resultsList.className = "search-results-list";
@@ -110,16 +110,16 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
     resultsList.replaceChildren();
     if (!query.trim()) {
       statusText.textContent =
-        "Ketik kata kunci untuk mencari pesan lalu klik untuk melompat ke sana.";
+        "Type a keyword to search messages and click a result to jump there.";
       return;
     }
 
     if (hits.length === 0) {
-      statusText.textContent = `Tidak ada pesan yang cocok untuk "${query.trim()}".`;
+      statusText.textContent = `No messages found for "${query.trim()}".`;
       return;
     }
 
-    statusText.textContent = `Ditemukan ${hits.length} pesan pada sesi aktif:`;
+    statusText.textContent = `Found ${hits.length} message(s) in active session:`;
 
     for (const hit of hits) {
       const btn = document.createElement("button");
@@ -151,7 +151,7 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
           .then(() => close())
           .catch((err: unknown) => {
             const msg = err instanceof Error ? err.message : String(err);
-            statusText.textContent = `Gagal melompat ke pesan: ${msg}`;
+            statusText.textContent = `Failed to jump to message: ${msg}`;
           })
           .finally(() => {
             btn.disabled = false;
@@ -169,7 +169,7 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
       renderResults([], "");
       return;
     }
-    statusText.textContent = "Mencari di riwayat…";
+    statusText.textContent = "Searching history…";
     try {
       const hits = await actions.onSearch(trimmed);
       if (token !== searchSeq) return;
@@ -177,7 +177,7 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
     } catch (err: unknown) {
       if (token !== searchSeq) return;
       const msg = err instanceof Error ? err.message : String(err);
-      statusText.textContent = `Pencarian gagal: ${msg}`;
+      statusText.textContent = `Search failed: ${msg}`;
       resultsList.replaceChildren();
     }
   };

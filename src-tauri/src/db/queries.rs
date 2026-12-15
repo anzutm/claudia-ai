@@ -448,7 +448,7 @@ pub fn load_unsummarized_overflow_messages(
             "SELECT MIN(rowid) FROM (
                 SELECT rowid FROM messages
                 WHERE session_id = ?1
-                ORDER BY created_at DESC, rowid DESC
+                ORDER BY rowid DESC
                 LIMIT ?2
              )",
             params![session_id, keep],
@@ -630,7 +630,7 @@ pub fn insert_assistant_bubbles_batch(
 
         for (idx, bubble) in bubbles.iter().enumerate() {
             let id = Uuid::new_v4().to_string();
-            let created_at = base_now + idx as i64;
+            let created_at = base_now;
             let bubble_sticker = if idx == last_idx { sticker } else { None };
 
             insert_stmt
@@ -662,7 +662,7 @@ pub fn insert_assistant_bubbles_batch(
         }
     }
 
-    let final_ts = base_now + last_idx as i64;
+    let final_ts = base_now;
     tx.execute(
         "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
         params![final_ts, session_id],

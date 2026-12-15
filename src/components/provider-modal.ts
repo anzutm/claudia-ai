@@ -38,6 +38,7 @@ export interface ProviderModalActions {
 
 export interface ProviderModalController {
   element: HTMLElement;
+  isOpen: () => boolean;
   open: (settings: ProviderSettingsPayload) => void;
   close: () => void;
 }
@@ -50,21 +51,21 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   dialog.className = "modal-card modal-card-wide";
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Provider dan Model AI");
+  dialog.setAttribute("aria-label", "AI Provider and Model");
 
   const head = document.createElement("div");
   head.className = "modal-head";
 
   const title = document.createElement("h2");
   title.className = "modal-title";
-  title.textContent = "Provider & Model AI";
+  title.textContent = "AI Provider & Model";
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "icon-btn";
   closeBtn.textContent = "×";
-  closeBtn.title = "Tutup";
-  closeBtn.setAttribute("aria-label", "Tutup modal provider");
+  closeBtn.title = "Close";
+  closeBtn.setAttribute("aria-label", "Close provider modal");
 
   head.append(title, closeBtn);
 
@@ -89,7 +90,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
 
   const presetLabel = document.createElement("span");
   presetLabel.className = "modal-helper";
-  presetLabel.textContent = "Preset cepat Gemini:";
+  presetLabel.textContent = "Gemini quick presets:";
 
   const presetRow = document.createElement("div");
   presetRow.className = "preset-chips";
@@ -97,7 +98,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   const geminiModelInput = document.createElement("input");
   geminiModelInput.type = "text";
   geminiModelInput.className = "modal-input";
-  geminiModelInput.placeholder = "Nama model Gemini (mis. gemini-3.5-flash-lite)";
+  geminiModelInput.placeholder = "Gemini model name (e.g. gemini-3.5-flash-lite)";
 
   const presetButtons: HTMLButtonElement[] = [];
   for (const preset of GEMINI_PRESETS) {
@@ -131,7 +132,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   const openGeminiKeyBtn = document.createElement("button");
   openGeminiKeyBtn.type = "button";
   openGeminiKeyBtn.className = "pill-btn pill-btn-mood";
-  openGeminiKeyBtn.textContent = "Atur Gemini Key";
+  openGeminiKeyBtn.textContent = "Set Gemini Key";
 
   geminiKeyRow.append(geminiKeyStatus, openGeminiKeyBtn);
   geminiPanel.append(presetLabel, presetRow, geminiModelInput, geminiKeyRow);
@@ -151,21 +152,21 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
 
   const openaiModelLabel = document.createElement("span");
   openaiModelLabel.className = "modal-helper";
-  openaiModelLabel.textContent = "Model Ollama terpasang di laptop:";
+  openaiModelLabel.textContent = "Installed Ollama models:";
 
   const ollamaPickerRow = document.createElement("div");
   ollamaPickerRow.className = "ollama-picker-row";
 
   const ollamaModelSelect = document.createElement("select");
   ollamaModelSelect.className = "modal-input modal-select";
-  ollamaModelSelect.setAttribute("aria-label", "Pilih model Ollama terpasang");
+  ollamaModelSelect.setAttribute("aria-label", "Select installed Ollama model");
 
   const refreshOllamaBtn = document.createElement("button");
   refreshOllamaBtn.type = "button";
   refreshOllamaBtn.className = "icon-btn ollama-refresh-btn";
   refreshOllamaBtn.textContent = "↻";
-  refreshOllamaBtn.title = "Muat ulang daftar model Ollama";
-  refreshOllamaBtn.setAttribute("aria-label", "Muat ulang daftar model Ollama");
+  refreshOllamaBtn.title = "Refresh Ollama model list";
+  refreshOllamaBtn.setAttribute("aria-label", "Refresh Ollama model list");
 
   ollamaPickerRow.append(ollamaModelSelect, refreshOllamaBtn);
 
@@ -175,16 +176,16 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   const openaiModelInput = document.createElement("input");
   openaiModelInput.type = "text";
   openaiModelInput.className = "modal-input is-hidden";
-  openaiModelInput.placeholder = "Nama model OpenAI-compatible (mis. gpt-4o-mini)";
+  openaiModelInput.placeholder = "OpenAI-compatible model name (e.g. gpt-4o-mini)";
 
   const openaiKeyLabel = document.createElement("span");
   openaiKeyLabel.className = "modal-helper";
-  openaiKeyLabel.textContent = "API Key Opsional (kosongkan untuk Ollama lokal):";
+  openaiKeyLabel.textContent = "Optional API Key (leave blank for local Ollama):";
 
   const openaiKeyInput = document.createElement("input");
   openaiKeyInput.type = "password";
   openaiKeyInput.className = "modal-input";
-  openaiKeyInput.placeholder = "Opsional: sk-...";
+  openaiKeyInput.placeholder = "Optional: sk-...";
   openaiKeyInput.autocomplete = "off";
 
   const openaiKeyRow = document.createElement("div");
@@ -196,7 +197,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   const clearOpenaiKeyBtn = document.createElement("button");
   clearOpenaiKeyBtn.type = "button";
   clearOpenaiKeyBtn.className = "pill-btn pill-btn-danger";
-  clearOpenaiKeyBtn.textContent = "Hapus Key";
+  clearOpenaiKeyBtn.textContent = "Clear Key";
 
   openaiKeyRow.append(openaiKeyStatus, clearOpenaiKeyBtn);
   openaiPanel.append(
@@ -220,7 +221,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.className = "pill-btn pill-btn-accent";
-  saveBtn.textContent = "Simpan & Terapkan";
+  saveBtn.textContent = "Save & Apply";
 
   footer.append(saveBtn);
   dialog.append(head, tabs, geminiPanel, openaiPanel, feedback, footer);
@@ -237,11 +238,11 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
     if (installedOllamaModels.length === 0) {
       const emptyOpt = document.createElement("option");
       emptyOpt.value = "";
-      emptyOpt.textContent = "Belum ada model Ollama terpasang";
+      emptyOpt.textContent = "No Ollama models installed";
       ollamaModelSelect.append(emptyOpt);
       ollamaModelSelect.disabled = true;
       ollamaPickerStatus.textContent =
-        "Tidak ada model ditemukan. Jalankan `ollama pull <model>` lalu klik muat ulang.";
+        "No models found. Run `ollama pull <model>` and click refresh.";
       return;
     }
 
@@ -256,10 +257,10 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
     const matched = installedOllamaModels.some((m) => m.name === previousSelection);
     if (matched) {
       ollamaModelSelect.value = previousSelection;
-      ollamaPickerStatus.textContent = `${installedOllamaModels.length} model terdeteksi di laptop.`;
+      ollamaPickerStatus.textContent = `${installedOllamaModels.length} local model(s) detected.`;
     } else {
       ollamaModelSelect.value = installedOllamaModels[0].name;
-      ollamaPickerStatus.textContent = `${installedOllamaModels.length} model terdeteksi (otomatis pilih ${installedOllamaModels[0].name}).`;
+      ollamaPickerStatus.textContent = `${installedOllamaModels.length} local model(s) detected (auto-selected ${installedOllamaModels[0].name}).`;
     }
   };
 
@@ -269,13 +270,13 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
     ollamaPickerStatus.classList.toggle("is-hidden", !useLocalPicker);
     openaiModelInput.classList.toggle("is-hidden", useLocalPicker);
     openaiModelLabel.textContent = useLocalPicker
-      ? "Model Ollama terpasang di laptop:"
-      : "Nama Model (Remote / Custom):";
+      ? "Installed Ollama models:"
+      : "Model Name (Remote / Custom):";
   };
 
   const loadLocalOllamaModels = async (preferredModel?: string) => {
     refreshOllamaBtn.disabled = true;
-    ollamaPickerStatus.textContent = "Memindai model Ollama lokal…";
+    ollamaPickerStatus.textContent = "Scanning local Ollama models…";
     try {
       installedOllamaModels = await actions.onListOllamaModels();
       renderOllamaModelOptions(preferredModel);
@@ -283,7 +284,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       installedOllamaModels = [];
       renderOllamaModelOptions(preferredModel);
       const msg = err instanceof Error ? err.message : String(err);
-      ollamaPickerStatus.textContent = `Gagal memindai model lokal: ${msg}`;
+      ollamaPickerStatus.textContent = `Failed to scan local models: ${msg}`;
     } finally {
       refreshOllamaBtn.disabled = false;
     }
@@ -337,7 +338,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   clearOpenaiKeyBtn.addEventListener("click", () => {
     clearOpenaiKey = true;
     openaiKeyInput.value = "";
-    openaiKeyStatus.textContent = "Key akan dihapus saat disimpan.";
+    openaiKeyStatus.textContent = "Key will be cleared on save.";
     clearOpenaiKeyBtn.disabled = true;
   });
 
@@ -349,14 +350,14 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
 
     if (selectedProvider === "openai_compat" && useLocalPicker && !chosenOpenAiModel) {
       setFeedback(
-        "Belum ada model Ollama terpasang. Jalankan `ollama pull <model>` terlebih dahulu.",
+        "No Ollama models installed. Run `ollama pull <model>` first.",
         true,
       );
       return;
     }
 
     saveBtn.disabled = true;
-    setFeedback("Menyimpan konfigurasi…");
+    setFeedback("Saving configuration…");
 
     void actions
       .onSave({
@@ -369,7 +370,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       })
       .then((updated) => {
         actions.onUpdated(updated);
-        setFeedback(`Aktif: ${updated.active_model_display}`);
+        setFeedback(`Active: ${updated.active_model_display}`);
         window.setTimeout(close, 300);
       })
       .catch((err: unknown) => {
@@ -383,6 +384,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
 
   return {
     element: backdrop,
+    isOpen: () => !backdrop.classList.contains("is-hidden"),
     open(settings: ProviderSettingsPayload) {
       geminiModelInput.value = settings.gemini_model;
       syncPresetHighlight();
@@ -394,12 +396,12 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       void loadLocalOllamaModels(settings.openai_model);
 
       geminiKeyStatus.textContent = settings.gemini_key_status.has_api_key
-        ? `Key Gemini aktif (${settings.gemini_key_status.masked_preview ?? "••••"})`
-        : "Key Gemini belum diatur";
+        ? `Gemini key active (${settings.gemini_key_status.masked_preview ?? "••••"})`
+        : "Gemini key not set";
 
       openaiKeyStatus.textContent = settings.openai_key_status.has_api_key
-        ? `Key tersimpan (${settings.openai_key_status.masked_preview ?? "••••"})`
-        : "Tanpa API key (cocok untuk Ollama lokal)";
+        ? `Key saved (${settings.openai_key_status.masked_preview ?? "••••"})`
+        : "No API key (ideal for local Ollama)";
       clearOpenaiKeyBtn.disabled =
         !settings.openai_key_status.has_api_key || settings.openai_key_status.source === "env";
 

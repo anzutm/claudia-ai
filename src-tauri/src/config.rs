@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -29,6 +30,8 @@ impl Default for WindowConfig {
 pub struct AppearanceConfig {
     pub theme: String,
     pub opacity: f64,
+    #[serde(default = "default_true")]
+    pub dynamic_tint: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -36,6 +39,7 @@ impl Default for AppearanceConfig {
         Self {
             theme: "claudia-frost".to_string(),
             opacity: 0.86,
+            dynamic_tint: true,
         }
     }
 }
@@ -142,6 +146,15 @@ fn default_true() -> bool {
     true
 }
 
+fn default_blocked_apps() -> Vec<String> {
+    vec![
+        "gparted".to_string(),
+        "timeshift".to_string(),
+        "passwd".to_string(),
+        "pkexec".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActionsConfig {
@@ -149,6 +162,10 @@ pub struct ActionsConfig {
     #[serde(default = "default_true")]
     pub auto_allow_read_tools: bool,
     pub allowed_apps: Vec<String>,
+    #[serde(default)]
+    pub app_aliases: HashMap<String, String>,
+    #[serde(default = "default_blocked_apps")]
+    pub blocked_apps: Vec<String>,
     pub always_allowed_actions: Vec<String>,
     pub notes_dir: Option<String>,
 }
@@ -164,6 +181,8 @@ impl Default for ActionsConfig {
                 "kitty".to_string(),
                 "alacritty".to_string(),
             ],
+            app_aliases: HashMap::new(),
+            blocked_apps: default_blocked_apps(),
             always_allowed_actions: Vec::new(),
             notes_dir: None,
         }
@@ -230,6 +249,74 @@ impl Default for OpenAiCompatConfig {
     }
 }
 
+fn default_fullscreen_ignore_classes() -> Vec<String> {
+    vec![
+        "firefox".to_string(),
+        "brave".to_string(),
+        "chromium".to_string(),
+        "google-chrome".to_string(),
+        "zen".to_string(),
+        "mpv".to_string(),
+        "vlc".to_string(),
+        "celluloid".to_string(),
+    ]
+}
+
+fn default_heavy_processes() -> Vec<String> {
+    vec![
+        "gamescope".to_string(),
+        "wine".to_string(),
+        "wineserver".to_string(),
+        "proton".to_string(),
+        "steam_app_".to_string(),
+        "blender".to_string(),
+        "ffmpeg".to_string(),
+        "obs".to_string(),
+        "kdenlive".to_string(),
+        "resolve".to_string(),
+        "lutris".to_string(),
+        "heroic".to_string(),
+        "godot".to_string(),
+        "unity".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceGuardConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub check_interval_secs: u64,
+    pub enter_debounce_secs: u64,
+    pub exit_debounce_secs: u64,
+    #[serde(default = "default_true")]
+    pub detect_fullscreen: bool,
+    #[serde(default = "default_fullscreen_ignore_classes")]
+    pub fullscreen_ignore_classes: Vec<String>,
+    #[serde(default = "default_heavy_processes")]
+    pub heavy_processes: Vec<String>,
+    #[serde(default = "default_true")]
+    pub unload_ollama_vram: bool,
+    #[serde(default = "default_true")]
+    pub pause_background_llm: bool,
+}
+
+impl Default for ResourceGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            check_interval_secs: 5,
+            enter_debounce_secs: 10,
+            exit_debounce_secs: 25,
+            detect_fullscreen: true,
+            fullscreen_ignore_classes: default_fullscreen_ignore_classes(),
+            heavy_processes: default_heavy_processes(),
+            unload_ollama_vram: true,
+            pause_background_llm: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
@@ -242,6 +329,7 @@ pub struct AppConfig {
     pub actions: ActionsConfig,
     pub memory: MemoryConfig,
     pub openai_compat: OpenAiCompatConfig,
+    pub resource_guard: ResourceGuardConfig,
 }
 
 pub struct ConfigState {
@@ -431,5 +519,35 @@ mod tests {
         assert_eq!(reparsed.memory.max_injected_memories, 12);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn loads_legacy_toml_with_m65_and_m7_defaults() {
+        let legacy_toml = r#"
+[window]
+width = 420
+height = 640
+
+[appearance]
+theme = "claudia-frost"
+opacity = 0.86
+
+[actions]
+enabled = true
+allowed_apps = ["kitty"]
+"#;
+
+        let parsed: AppConfig = toml::from_str(legacy_toml).expect("legacy TOML should parse");
+        assert!(parsed.appearance.dynamic_tint);
+        assert!(parsed.actions.app_aliases.is_empty());
+        assert!(parsed.actions.blocked_apps.iter().any(|a| a == "gparted"));
+        assert!(parsed.resource_guard.enabled);
+        assert_eq!(parsed.resource_guard.enter_debounce_secs, 10);
+        assert_eq!(parsed.resource_guard.exit_debounce_secs, 25);
+        assert!(parsed
+            .resource_guard
+            .fullscreen_ignore_classes
+            .iter()
+            .any(|c| c == "firefox"));
     }
 }

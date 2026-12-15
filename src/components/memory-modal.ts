@@ -20,6 +20,7 @@ export interface MemoryModalActions {
 
 export interface MemoryModalController {
   element: HTMLElement;
+  isOpen: () => boolean;
   open: () => void;
   close: () => void;
 }
@@ -38,7 +39,7 @@ function formatUpdatedDate(epochMs: number): string {
 function createCategorySelect(initialCategory: string): HTMLSelectElement {
   const select = document.createElement("select");
   select.className = "memory-select";
-  select.setAttribute("aria-label", "Kategori memori");
+  select.setAttribute("aria-label", "Memory category");
   for (const cat of CATEGORIES) {
     const opt = document.createElement("option");
     opt.value = cat;
@@ -54,7 +55,7 @@ function createCategorySelect(initialCategory: string): HTMLSelectElement {
 function createImportanceSelect(initialImportance: number): HTMLSelectElement {
   const select = document.createElement("select");
   select.className = "memory-select memory-select-compact";
-  select.setAttribute("aria-label", "Tingkat kepentingan memori");
+  select.setAttribute("aria-label", "Memory importance");
   for (let i = 1; i <= 5; i += 1) {
     const opt = document.createElement("option");
     opt.value = String(i);
@@ -73,21 +74,21 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   dialog.className = "modal-card modal-card-wide modal-card-memory";
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Memori Jangka Panjang Claudia");
+  dialog.setAttribute("aria-label", "Claudia Long-Term Memory");
 
   const head = document.createElement("div");
   head.className = "modal-head";
 
   const title = document.createElement("h2");
   title.className = "modal-title";
-  title.textContent = "Memori & Ringkasan Claudia";
+  title.textContent = "Memory & Summary";
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "icon-btn";
   closeBtn.textContent = "×";
-  closeBtn.title = "Tutup";
-  closeBtn.setAttribute("aria-label", "Tutup modal memori");
+  closeBtn.title = "Close";
+  closeBtn.setAttribute("aria-label", "Close memory modal");
 
   head.append(title, closeBtn);
 
@@ -100,7 +101,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   const summaryTitle = document.createElement("span");
   summaryTitle.className = "summary-card-title";
-  summaryTitle.textContent = "Ringkasan Sesi Berjalan";
+  summaryTitle.textContent = "Rolling Session Summary";
 
   const summaryMeta = document.createElement("span");
   summaryMeta.className = "modal-helper";
@@ -108,13 +109,13 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   const resetSummaryBtn = document.createElement("button");
   resetSummaryBtn.type = "button";
   resetSummaryBtn.className = "pill-btn pill-btn-danger pill-btn-xs";
-  resetSummaryBtn.textContent = "Reset Ringkasan";
+  resetSummaryBtn.textContent = "Reset Summary";
 
   summaryHead.append(summaryTitle, summaryMeta, resetSummaryBtn);
 
   const summaryText = document.createElement("p");
   summaryText.className = "summary-card-body";
-  summaryText.textContent = "Memuat ringkasan percakapan…";
+  summaryText.textContent = "Loading conversation summary…";
 
   summaryCard.append(summaryHead, summaryText);
 
@@ -124,7 +125,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   const helper = document.createElement("span");
   helper.className = "modal-helper";
-  helper.textContent = "Fakta jangka panjang yang diingat Claudia:";
+  helper.textContent = "Long-term facts Claudia remembers:";
 
   const toolbarActions = document.createElement("div");
   toolbarActions.className = "memory-toolbar-actions";
@@ -132,12 +133,12 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   const dedupBtn = document.createElement("button");
   dedupBtn.type = "button";
   dedupBtn.className = "pill-btn pill-btn-subtle";
-  dedupBtn.textContent = "Bersihkan Duplikat";
+  dedupBtn.textContent = "Clean Duplicates";
 
   const extractBtn = document.createElement("button");
   extractBtn.type = "button";
   extractBtn.className = "pill-btn pill-btn-mood";
-  extractBtn.textContent = "Ekstrak Sekarang";
+  extractBtn.textContent = "Extract Now";
 
   toolbarActions.append(dedupBtn, extractBtn);
   toolbar.append(helper, toolbarActions);
@@ -151,12 +152,12 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   const contentInput = document.createElement("input");
   contentInput.type = "text";
   contentInput.className = "modal-input";
-  contentInput.placeholder = "Tambah fakta baru (mis. Suka kopi tanpa gula)";
+  contentInput.placeholder = "Add a new fact (e.g. Prefers black coffee)";
 
   const addBtn = document.createElement("button");
   addBtn.type = "submit";
   addBtn.className = "pill-btn pill-btn-accent";
-  addBtn.textContent = "Tambah";
+  addBtn.textContent = "Add";
 
   addForm.append(categorySelect, contentInput, addBtn);
 
@@ -164,8 +165,8 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   const filterInput = document.createElement("input");
   filterInput.type = "search";
   filterInput.className = "modal-input memory-filter-input";
-  filterInput.placeholder = "Filter fakta memori (ketik kata kunci atau kategori)…";
-  filterInput.setAttribute("aria-label", "Filter fakta memori");
+  filterInput.placeholder = "Filter memories (keyword or category)…";
+  filterInput.setAttribute("aria-label", "Filter memories");
 
   const feedback = document.createElement("p");
   feedback.className = "modal-feedback is-hidden";
@@ -194,7 +195,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
     const clean = info.summary?.trim() ?? "";
     if (!clean) {
       summaryText.textContent =
-        "Belum ada ringkasan percakapan lama. Ringkasan otomatis dibuat secara berkala setelah obrolan melebihi jendela aktif.";
+        "No older conversation summary yet. Summaries are generated automatically once chat exceeds the active window.";
       summaryText.classList.add("is-empty");
       summaryMeta.textContent = "";
       resetSummaryBtn.disabled = true;
@@ -225,8 +226,8 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       empty.className = "memory-empty";
       empty.textContent =
         allItems.length === 0
-          ? "Belum ada memori tersimpan."
-          : "Tidak ada memori yang cocok dengan filter.";
+          ? "No memories saved yet."
+          : "No memories match the filter.";
       listEl.append(empty);
       return;
     }
@@ -248,12 +249,12 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
         const saveEditBtn = document.createElement("button");
         saveEditBtn.type = "submit";
         saveEditBtn.className = "pill-btn pill-btn-accent pill-btn-xs";
-        saveEditBtn.textContent = "Simpan";
+        saveEditBtn.textContent = "Save";
 
         const cancelEditBtn = document.createElement("button");
         cancelEditBtn.type = "button";
         cancelEditBtn.className = "pill-btn pill-btn-subtle pill-btn-xs";
-        cancelEditBtn.textContent = "Batal";
+        cancelEditBtn.textContent = "Cancel";
         cancelEditBtn.addEventListener("click", () => {
           editingId = null;
           renderList();
@@ -265,13 +266,13 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
         editInput.type = "text";
         editInput.className = "modal-input";
         editInput.value = item.content;
-        editInput.setAttribute("aria-label", "Edit isi memori");
+        editInput.setAttribute("aria-label", "Edit memory content");
 
         editForm.addEventListener("submit", (event) => {
           event.preventDefault();
           const nextContent = editInput.value.trim();
           if (!nextContent) {
-            setFeedback("Isi memori tidak boleh kosong.", true);
+            setFeedback("Memory content cannot be empty.", true);
             return;
           }
           saveEditBtn.disabled = true;
@@ -279,7 +280,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
             .onUpdate(item.id, editCat.value, nextContent, Number(editImp.value))
             .then(() => {
               editingId = null;
-              setFeedback("Memori diperbarui.");
+              setFeedback("Memory updated.");
               return refreshList();
             })
             .catch((err: unknown) => {
@@ -315,8 +316,8 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       editBtn.type = "button";
       editBtn.className = "memory-action-link";
       editBtn.textContent = "Edit";
-      editBtn.title = "Edit memori ini";
-      editBtn.setAttribute("aria-label", "Edit memori");
+      editBtn.title = "Edit this memory";
+      editBtn.setAttribute("aria-label", "Edit memory");
       editBtn.addEventListener("click", () => {
         editingId = item.id;
         setFeedback(null);
@@ -327,14 +328,14 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       delBtn.type = "button";
       delBtn.className = "attachment-remove";
       delBtn.textContent = "×";
-      delBtn.title = "Hapus memori";
-      delBtn.setAttribute("aria-label", "Hapus memori");
+      delBtn.title = "Delete memory";
+      delBtn.setAttribute("aria-label", "Delete memory");
       delBtn.addEventListener("click", () => {
         delBtn.disabled = true;
         void actions
           .onDelete(item.id)
           .then(() => {
-            setFeedback("Memori dihapus.");
+            setFeedback("Memory deleted.");
             return refreshList();
           })
           .catch((err: unknown) => {
@@ -370,7 +371,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       renderSummary(info);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      summaryText.textContent = `Gagal memuat ringkasan: ${msg}`;
+      summaryText.textContent = `Failed to load summary: ${msg}`;
     }
   };
 
@@ -394,7 +395,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       .onClearSummary()
       .then((info) => {
         renderSummary(info);
-        setFeedback("Ringkasan percakapan direset.");
+        setFeedback("Conversation summary reset.");
       })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -407,7 +408,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
     event.preventDefault();
     const content = contentInput.value.trim();
     if (!content) {
-      setFeedback("Isi memori tidak boleh kosong.", true);
+      setFeedback("Memory content cannot be empty.", true);
       return;
     }
 
@@ -417,7 +418,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       .onAdd(categorySelect.value, content, 3)
       .then(() => {
         contentInput.value = "";
-        setFeedback("Memori tersimpan.");
+        setFeedback("Memory saved.");
         return refreshList();
       })
       .catch((err: unknown) => {
@@ -436,8 +437,8 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       .then((merged) => {
         setFeedback(
           merged > 0
-            ? `${merged} entri duplikat berhasil digabungkan.`
-            : "Tidak ada memori duplikat ditemukan.",
+            ? `Merged ${merged} duplicate entry(ies).`
+            : "No duplicate memories found.",
         );
         return refreshList();
       })
@@ -452,14 +453,14 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   extractBtn.addEventListener("click", () => {
     extractBtn.disabled = true;
-    setFeedback("Mengekstrak memori dari obrolan…");
+    setFeedback("Extracting memories from chat…");
     void actions
       .onExtractNow()
       .then((count) => {
         setFeedback(
           count > 0
-            ? `${count} memori baru/diperbarui.`
-            : "Belum ada fakta baru yang perlu disimpan.",
+            ? `${count} new/updated memory(ies).`
+            : "No new facts to save yet.",
         );
         return refreshList();
       })
@@ -474,6 +475,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   return {
     element: backdrop,
+    isOpen: () => !backdrop.classList.contains("is-hidden"),
     open() {
       editingId = null;
       filterInput.value = "";

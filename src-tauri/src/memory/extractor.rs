@@ -9,6 +9,7 @@ use crate::db::DbState;
 use crate::llm::{build_active_provider, LlmMessage, LlmRequest, MessageRole};
 use crate::memory::upsert_or_deduplicate_memory;
 use crate::profile::load_or_create_profile;
+use crate::resource_guard::ResourceGuardState;
 
 const LOCAL_OLLAMA_IDLE_SECS: i64 = 30;
 const IDLE_POLL_INTERVAL_SECS: u64 = 5;
@@ -135,6 +136,15 @@ pub async fn extract_memories_from_recent_chat(
         return Ok(0);
     }
 
+    if cfg.resource_guard.pause_background_llm
+        && app
+            .try_state::<ResourceGuardState>()
+            .map(|s| s.is_active())
+            .unwrap_or(false)
+    {
+        return Ok(0);
+    }
+
     let db_state = app
         .try_state::<DbState>()
         .ok_or_else(|| "Database state tidak tersedia.".to_string())?;
@@ -250,6 +260,20 @@ pub fn spawn_background_memory_extraction(app: AppHandle, is_local_ollama: bool)
                 if state.is_idle_for(min_idle_ms) {
                     break;
                 }
+            }
+        }
+
+        if let (Some(cfg_state), Some(guard_state)) = (
+            app.try_state::<ConfigState>(),
+            app.try_state::<ResourceGuardState>(),
+        ) {
+            if cfg_state
+                .snapshot()
+                .map(|c| c.resource_guard.pause_background_llm)
+                .unwrap_or(true)
+                && guard_state.is_active()
+            {
+                return;
             }
         }
 

@@ -27,6 +27,17 @@ struct OllamaTagEntry {
 }
 
 #[derive(Debug, Deserialize)]
+struct OllamaPsResponse {
+    models: Option<Vec<OllamaPsEntry>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaPsEntry {
+    name: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct OllamaManifestBlobRef {
     size: Option<u64>,
 }
@@ -38,6 +49,8 @@ struct OllamaManifestJson {
 }
 
 const OLLAMA_TAGS_URL: &str = "http://127.0.0.1:11434/api/tags";
+const OLLAMA_PS_URL: &str = "http://127.0.0.1:11434/api/ps";
+const OLLAMA_GENERATE_URL: &str = "http://127.0.0.1:11434/api/generate";
 const HEALTH_CHECK_TIMEOUT_MS: u64 = 800;
 const HEALTH_CACHE_TTL_SECS: u64 = 15;
 const STARTUP_POLL_INTERVAL_MS: u64 = 250;
@@ -235,6 +248,78 @@ impl OllamaProcessManager {
         }
 
         Ok(scan_installed_ollama_manifests())
+    }
+
+    pub async fn unload_loaded_models(&self) -> Result<Vec<String>, String> {
+        let ps_resp = match self
+            .http_client
+            .get(OLLAMA_PS_URL)
+            .timeout(Duration::from_millis(1500))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp,
+            _ => return Ok(Vec::new()),
+        };
+
+        let parsed: OllamaPsResponse = match ps_resp.json().await {
+            Ok(data) => data,
+            Err(_) => return Ok(Vec::new()),
+        };
+
+        let mut model_names = Vec::new();
+        for entry in parsed.models.unwrap_or_default() {
+            let name = entry
+                .name
+                .or(entry.model)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Some(m) = name {
+                if !model_names.contains(&m) {
+                    model_names.push(m);
+                }
+            }
+        }
+
+        if model_names.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut unloaded = Vec::new();
+        for model in model_names {
+            let payload = serde_json::json!({
+                "model": model,
+                "keep_alive": 0
+            });
+            match self
+                .http_client
+                .post(OLLAMA_GENERATE_URL)
+                .timeout(Duration::from_secs(5))
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    eprintln!("[claudia][ollama] unloaded '{}' from VRAM (keep_alive=0)", model);
+                    unloaded.push(model);
+                }
+                Ok(resp) => {
+                    eprintln!(
+                        "[claudia][ollama] failed to unload '{}' from VRAM: HTTP {}",
+                        model,
+                        resp.status()
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[claudia][ollama] failed to unload '{}' from VRAM: {}",
+                        model, err
+                    );
+                }
+            }
+        }
+
+        Ok(unloaded)
     }
 }
 

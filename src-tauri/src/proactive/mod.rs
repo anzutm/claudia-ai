@@ -3,7 +3,7 @@ pub mod rules;
 use chrono::{Local, Timelike};
 use serde::Serialize;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::Command;
 use tokio::time::sleep;
@@ -19,6 +19,9 @@ use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::persona::{build_claudia_system_prompt, build_proactive_trigger_prompt};
 use crate::llm::{build_active_provider, Emotion, LlmMessage, LlmRequest, MessageRole};
 use crate::profile::{load_or_create_profile, UserProfile};
+use crate::resource_guard::{
+    apply_guard_transition_effects, detector::detect_heavy_workload, ResourceGuardState,
+};
 use rules::{compute_night_key, ProactiveEvalInput, ProactiveTracker, TriggerKind};
 
 pub const EVENT_PROACTIVE_MESSAGE: &str = "claudia://proactive-message";
@@ -188,26 +191,45 @@ pub async fn dispatch_proactive_trigger(
 pub fn spawn_proactive_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tracker = ProactiveTracker::default();
+        let mut last_proactive_eval = Instant::now();
 
         loop {
-            let (proactive_cfg, context_cfg) = match app
+            let (proactive_cfg, context_cfg, guard_cfg) = match app
                 .try_state::<ConfigState>()
                 .and_then(|state| state.snapshot().ok())
             {
-                Some(cfg) => (cfg.proactive, cfg.context),
+                Some(cfg) => (cfg.proactive, cfg.context, cfg.resource_guard),
                 None => break,
             };
 
-            let poll_secs = proactive_cfg.poll_interval_secs.max(15);
-            sleep(Duration::from_secs(poll_secs)).await;
+            let tick_secs = guard_cfg.check_interval_secs.clamp(3, 60);
+            sleep(Duration::from_secs(tick_secs)).await;
+
+            if let Some(guard_state) = app.try_state::<ResourceGuardState>() {
+                let signal = if guard_cfg.enabled {
+                    detect_heavy_workload(&guard_cfg, guard_state.hyprctl_flag()).await
+                } else {
+                    None
+                };
+
+                if let Some((snapshot, entered)) = guard_state.evaluate_tick(&guard_cfg, signal) {
+                    let _ = apply_guard_transition_effects(&app, &guard_cfg, snapshot, entered).await;
+                }
+            }
+
+            let guard_paused = guard_cfg.pause_background_llm
+                && app
+                    .try_state::<ResourceGuardState>()
+                    .map(|s| s.is_active())
+                    .unwrap_or(false);
 
             let focus_enabled = if let Some(focus_state) = app.try_state::<FocusState>() {
                 if let Ok(Some(expired_snapshot)) = focus_state.check_expired() {
                     emit_focus_changed(&app, &expired_snapshot);
                     if proactive_cfg.desktop_notifications {
                         send_desktop_notification(
-                            "Claudia — Mode Fokus",
-                            "Sesi fokus selesai. Selamat beristirahat sebentar!",
+                            "Claudia — Focus Mode",
+                            "Focus session completed. Take a short break!",
                         )
                         .await;
                     }
@@ -220,7 +242,13 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                 false
             };
 
-            if !proactive_cfg.enabled || focus_enabled {
+            let proactive_interval = Duration::from_secs(proactive_cfg.poll_interval_secs.max(15));
+            if last_proactive_eval.elapsed() < proactive_interval {
+                continue;
+            }
+            last_proactive_eval = Instant::now();
+
+            if !proactive_cfg.enabled || focus_enabled || guard_paused {
                 continue;
             }
 

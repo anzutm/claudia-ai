@@ -1,15 +1,18 @@
-import type { AmbientContextPreview } from "../lib/ipc";
+import type { AmbientContextPreview, ResourceGuardSnapshot } from "../lib/ipc";
+import { normalizeEmotion } from "../lib/theme-engine";
 
 export interface SidebarCallbacks {
   onRefreshContext: () => void;
   onToggleContext: (enabled: boolean) => void;
   onOpenProvider: () => void;
-  onOpenMemory: () => void;
+  onToggleDynamicTint: (enabled: boolean) => void;
 }
 
 export interface SidebarController {
   element: HTMLElement;
   setExpression: (expression: string) => void;
+  setResourceGuardState: (state: ResourceGuardSnapshot) => void;
+  setDynamicTintEnabled: (enabled: boolean) => void;
   setModelName: (model: string, tooltip?: string) => void;
   isContextEnabled: () => boolean;
   setContextEnabled: (enabled: boolean) => void;
@@ -20,7 +23,7 @@ export interface SidebarController {
 export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   const sidebar = document.createElement("aside");
   sidebar.className = "app-sidebar";
-  sidebar.setAttribute("aria-label", "Profil Claudia dan konteks sistem");
+  sidebar.setAttribute("aria-label", "Claudia profile and system context");
 
   // Profile Section (draggable)
   const profile = document.createElement("div");
@@ -70,14 +73,19 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   const moodBadge = document.createElement("span");
   moodBadge.className = "status-pill status-pill-mood";
   moodBadge.textContent = "Mood: neutral";
+  moodBadge.dataset.mood = "neutral";
 
-  badges.append(onlineBadge, moodBadge);
+  const guardBadge = document.createElement("span");
+  guardBadge.className = "status-pill status-pill-guard is-hidden";
+  guardBadge.textContent = "VRAM Free · Gaming Mode";
+
+  badges.append(onlineBadge, moodBadge, guardBadge);
   profile.append(avatarFrame, nameEl, roleEl, badges);
 
   // Context Section
   const contextSec = document.createElement("section");
   contextSec.className = "sidebar-context";
-  contextSec.setAttribute("aria-label", "Konteks saat ini");
+  contextSec.setAttribute("aria-label", "Current context");
 
   const contextHead = document.createElement("div");
   contextHead.className = "sidebar-context-head";
@@ -85,16 +93,16 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   const contextToggle = document.createElement("button");
   contextToggle.type = "button";
   contextToggle.className = "context-section-toggle";
-  contextToggle.textContent = "Konteks saat ini";
-  contextToggle.title = "Klik untuk mengaktifkan atau menonaktifkan konteks desktop saat chat";
-  contextToggle.setAttribute("aria-label", "Toggle konteks saat ini");
+  contextToggle.textContent = "Current context";
+  contextToggle.title = "Click to toggle desktop context during chat";
+  contextToggle.setAttribute("aria-label", "Toggle current context");
   contextToggle.setAttribute("aria-pressed", "true");
 
   const refreshBtn = document.createElement("button");
   refreshBtn.type = "button";
   refreshBtn.className = "icon-btn";
-  refreshBtn.title = "Muat ulang konteks saat ini";
-  refreshBtn.setAttribute("aria-label", "Muat ulang konteks saat ini");
+  refreshBtn.title = "Refresh current context";
+  refreshBtn.setAttribute("aria-label", "Refresh current context");
   refreshBtn.innerHTML = `<svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path d="M13 8a5 5 0 1 1-1.46-3.54M13 3.5v2.75h-2.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>`;
@@ -107,11 +115,11 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
 
   const mediaLabel = document.createElement("span");
   mediaLabel.className = "context-card-label";
-  mediaLabel.textContent = "Sedang diputar";
+  mediaLabel.textContent = "Now playing";
 
   const mediaTitle = document.createElement("span");
   mediaTitle.className = "context-media-title";
-  mediaTitle.textContent = "Tidak ada media";
+  mediaTitle.textContent = "No media";
 
   const mediaArtist = document.createElement("span");
   mediaArtist.className = "context-media-artist";
@@ -127,7 +135,7 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   appRow.className = "context-stat-row";
   const appKey = document.createElement("span");
   appKey.className = "context-stat-key";
-  appKey.textContent = "Aplikasi";
+  appKey.textContent = "App";
   const appVal = document.createElement("span");
   appVal.className = "context-stat-val";
   appVal.textContent = "—";
@@ -146,7 +154,7 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   const ramTrack = document.createElement("div");
   ramTrack.className = "ram-progress-track";
   ramTrack.setAttribute("role", "progressbar");
-  ramTrack.setAttribute("aria-label", "Pemakaian RAM");
+  ramTrack.setAttribute("aria-label", "RAM usage");
   ramTrack.setAttribute("aria-valuemin", "0");
   ramTrack.setAttribute("aria-valuemax", "100");
   ramTrack.setAttribute("aria-valuenow", "0");
@@ -159,7 +167,7 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   tempRow.className = "context-stat-row";
   const tempKey = document.createElement("span");
   tempKey.className = "context-stat-key";
-  tempKey.textContent = "Suhu";
+  tempKey.textContent = "Temp";
   const tempVal = document.createElement("span");
   tempVal.className = "context-stat-val";
   tempVal.textContent = "—";
@@ -176,33 +184,102 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   modelBtn.type = "button";
   modelBtn.className = "sidebar-footer-btn";
   modelBtn.textContent = "Model: —";
-  modelBtn.title = "Ganti provider atau model AI";
-  modelBtn.setAttribute("aria-label", "Ganti provider atau model AI");
+  modelBtn.title = "Switch AI provider or model";
+  modelBtn.setAttribute("aria-label", "Switch AI provider or model");
   modelBtn.addEventListener("click", () => {
     callbacks.onOpenProvider();
   });
 
-  const memoryBtn = document.createElement("button");
-  memoryBtn.type = "button";
-  memoryBtn.className = "sidebar-footer-btn sidebar-memory-btn";
-  memoryBtn.textContent = "Memori";
-  memoryBtn.title = "Kelola memori jangka panjang Claudia";
-  memoryBtn.setAttribute("aria-label", "Kelola memori jangka panjang Claudia");
-  memoryBtn.addEventListener("click", () => {
-    callbacks.onOpenMemory();
+  const tintBtn = document.createElement("button");
+  tintBtn.type = "button";
+  tintBtn.className = "sidebar-footer-btn sidebar-tint-btn is-active";
+  tintBtn.title = "Dynamic frosted tint: On (click to disable)";
+  tintBtn.setAttribute("aria-label", "Toggle dynamic frosted tint");
+  tintBtn.setAttribute("aria-pressed", "true");
+  tintBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M8 2.2l1.2 3.1L12.3 6.5 9.2 7.7 8 10.8 6.8 7.7 3.7 6.5l3.1-1.2L8 2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+    <path d="M12.3 10.4l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6.6-1.4Z" fill="currentColor"/>
+  </svg>`;
+
+  let dynamicTintEnabled = true;
+  const applyTintBtnState = (enabled: boolean) => {
+    dynamicTintEnabled = enabled;
+    tintBtn.classList.toggle("is-active", enabled);
+    tintBtn.setAttribute("aria-pressed", String(enabled));
+    tintBtn.title = enabled
+      ? "Dynamic frosted tint: On (click for static mode)"
+      : "Dynamic frosted tint: Off (click to enable)";
+  };
+
+  tintBtn.addEventListener("click", () => {
+    const next = !dynamicTintEnabled;
+    applyTintBtnState(next);
+    callbacks.onToggleDynamicTint(next);
   });
 
-  footer.append(modelBtn, memoryBtn);
+  footer.append(modelBtn, tintBtn);
 
   sidebar.append(profile, contextSec, footer);
 
   let contextEnabled = true;
+  let currentEmotion = "neutral";
+  let pulseTimerId: number | null = null;
+  let avatarReqToken = 0;
+  const missingAvatarUrls = new Set<string>();
+
+  const resolveAvatarForEmotion = (emotion: string) => {
+    const candidates =
+      emotion === "neutral"
+        ? ["/avatar/claudia.jpg"]
+        : [
+            `/avatar/claudia-${emotion}.webp`,
+            `/avatar/claudia-${emotion}.png`,
+            `/avatar/claudia-${emotion}.jpg`,
+            "/avatar/claudia.jpg",
+          ];
+
+    const token = ++avatarReqToken;
+    const tryIndex = (idx: number) => {
+      if (token !== avatarReqToken || idx >= candidates.length) {
+        return;
+      }
+      const url = candidates[idx];
+      if (missingAvatarUrls.has(url)) {
+        tryIndex(idx + 1);
+        return;
+      }
+      if (avatarImg.getAttribute("src") === url) {
+        avatarImg.classList.remove("is-hidden");
+        monogram.classList.add("is-hidden");
+        return;
+      }
+      if (url === "/avatar/claudia.jpg") {
+        avatarImg.src = url;
+        return;
+      }
+
+      const probe = new Image();
+      probe.onload = () => {
+        if (token !== avatarReqToken) return;
+        avatarImg.src = url;
+        avatarImg.classList.remove("is-hidden");
+        monogram.classList.add("is-hidden");
+      };
+      probe.onerror = () => {
+        missingAvatarUrls.add(url);
+        tryIndex(idx + 1);
+      };
+      probe.src = url;
+    };
+
+    tryIndex(0);
+  };
 
   const applyContextEnabled = (enabled: boolean) => {
     contextEnabled = enabled;
     contextToggle.classList.toggle("is-off", !enabled);
     contextToggle.setAttribute("aria-pressed", String(enabled));
-    contextToggle.textContent = enabled ? "Konteks saat ini" : "Konteks nonaktif";
+    contextToggle.textContent = enabled ? "Current context" : "Context disabled";
     mediaCard.classList.toggle("is-muted", !enabled);
     sysCard.classList.toggle("is-muted", !enabled);
     refreshBtn.disabled = !enabled;
@@ -222,15 +299,48 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   return {
     element: sidebar,
     setExpression(expression: string) {
-      const clean = expression.trim() || "neutral";
-      moodBadge.textContent = `Mood: ${clean}`;
+      const normalized = normalizeEmotion(expression);
+      moodBadge.textContent = `Mood: ${normalized}`;
+      moodBadge.dataset.mood = normalized;
+
+      if (normalized !== currentEmotion) {
+        currentEmotion = normalized;
+        avatarFrame.classList.remove("is-mood-pulse");
+        void avatarFrame.offsetWidth;
+        avatarFrame.classList.add("is-mood-pulse");
+        if (pulseTimerId !== null) {
+          window.clearTimeout(pulseTimerId);
+        }
+        pulseTimerId = window.setTimeout(() => {
+          avatarFrame.classList.remove("is-mood-pulse");
+          pulseTimerId = null;
+        }, 340);
+      }
+
+      resolveAvatarForEmotion(normalized);
+    },
+    setResourceGuardState(state: ResourceGuardSnapshot) {
+      guardBadge.classList.toggle("is-hidden", !state.active);
+      if (state.active) {
+        guardBadge.textContent = state.vram_unloaded
+          ? "VRAM Free · Gaming Mode"
+          : "Gaming Mode Active";
+        guardBadge.title = state.reason
+          ? `${state.reason} — background LLM jobs paused`
+          : "Background LLM jobs paused";
+      } else {
+        guardBadge.removeAttribute("title");
+      }
+    },
+    setDynamicTintEnabled(enabled: boolean) {
+      applyTintBtnState(enabled);
     },
     setModelName(model: string, tooltip?: string) {
       modelBtn.textContent = `Model: ${model}`;
       if (tooltip) {
-        modelBtn.title = `Ganti provider atau model AI (${tooltip})`;
+        modelBtn.title = `Switch AI provider or model (${tooltip})`;
       } else {
-        modelBtn.title = "Ganti provider atau model AI";
+        modelBtn.title = "Switch AI provider or model";
       }
     },
     isContextEnabled: () => contextEnabled,
@@ -249,7 +359,7 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
         mediaArtist.textContent = artistText;
         mediaArtist.title = artistText;
       } else {
-        mediaTitle.textContent = "Tidak ada media";
+        mediaTitle.textContent = "No media";
         mediaTitle.removeAttribute("title");
         mediaArtist.textContent = "—";
         mediaArtist.removeAttribute("title");
@@ -258,10 +368,10 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
       const win = preview.snapshot.active_window;
       if (win) {
         const displayApp = win.redacted
-          ? "[privasi]"
+          ? "[private]"
           : win.class || win.title || "—";
         appVal.textContent = displayApp;
-        appVal.title = win.redacted ? "[tersembunyi demi privasi]" : win.title || win.class;
+        appVal.title = win.redacted ? "[hidden for privacy]" : win.title || win.class;
       } else {
         appVal.textContent = "—";
         appVal.removeAttribute("title");

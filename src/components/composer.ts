@@ -49,8 +49,8 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
   const cancelReplyBtn = document.createElement("button");
   cancelReplyBtn.type = "button";
   cancelReplyBtn.className = "composer-reply-cancel";
-  cancelReplyBtn.title = "Batal balas pesan";
-  cancelReplyBtn.setAttribute("aria-label", "Batal balas pesan");
+  cancelReplyBtn.title = "Cancel reply";
+  cancelReplyBtn.setAttribute("aria-label", "Cancel reply");
   cancelReplyBtn.textContent = "×";
 
   replyBar.append(replyMeta, cancelReplyBtn);
@@ -64,8 +64,8 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
   const clipboardBtn = document.createElement("button");
   clipboardBtn.type = "button";
   clipboardBtn.className = "composer-icon-btn";
-  clipboardBtn.title = "Lampirkan teks clipboard";
-  clipboardBtn.setAttribute("aria-label", "Lampirkan teks clipboard");
+  clipboardBtn.title = "Attach clipboard text";
+  clipboardBtn.setAttribute("aria-label", "Attach clipboard text");
   clipboardBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <rect x="4" y="3.2" width="8" height="10.5" rx="1.6" stroke="currentColor" stroke-width="1.35"/>
     <path d="M6.2 3.2V2.6a1.2 1.2 0 0 1 1.2-1.2h1.2a1.2 1.2 0 0 1 1.2 1.2v.6" stroke="currentColor" stroke-width="1.35"/>
@@ -75,8 +75,8 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
   const screenshotBtn = document.createElement("button");
   screenshotBtn.type = "button";
   screenshotBtn.className = "composer-icon-btn";
-  screenshotBtn.title = "Ambil screenshot area (Shift+Klik: seluruh layar)";
-  screenshotBtn.setAttribute("aria-label", "Ambil screenshot");
+  screenshotBtn.title = "Capture area screenshot (Shift+Click: full screen)";
+  screenshotBtn.setAttribute("aria-label", "Capture screenshot");
   screenshotBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path d="M2.5 5.2A1.7 1.7 0 0 1 4.2 3.5h1.3l.8-1.2h3.4l.8 1.2h1.3a1.7 1.7 0 0 1 1.7 1.7v6.3a1.7 1.7 0 0 1-1.7 1.7H4.2a1.7 1.7 0 0 1-1.7-1.7V5.2Z" stroke="currentColor" stroke-width="1.35"/>
     <circle cx="8" cy="8.2" r="2.1" stroke="currentColor" stroke-width="1.35"/>
@@ -85,13 +85,13 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
   const textarea = document.createElement("textarea");
   textarea.className = "composer-input";
   textarea.rows = 1;
-  textarea.placeholder = "Kirim pesan ke Claudia...";
-  textarea.setAttribute("aria-label", "Kirim pesan ke Claudia");
+  textarea.placeholder = "Message Claudia...";
+  textarea.setAttribute("aria-label", "Message Claudia");
 
   const sendBtn = document.createElement("button");
   sendBtn.type = "submit";
   sendBtn.className = "composer-send";
-  sendBtn.textContent = "Kirim";
+  sendBtn.textContent = "Send";
   sendBtn.disabled = true;
 
   let currentReply: ReplyPreview | null = null;
@@ -126,7 +126,7 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
       const thumb = document.createElement("img");
       thumb.className = "attachment-thumb";
       thumb.src = `data:${currentScreenshot.mime_type};base64,${currentScreenshot.data_base64}`;
-      thumb.alt = "Pratinjau screenshot";
+      thumb.alt = "Screenshot preview";
 
       const info = document.createElement("span");
       info.className = "attachment-chip-text";
@@ -137,8 +137,8 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
       removeBtn.type = "button";
       removeBtn.className = "attachment-remove";
       removeBtn.textContent = "×";
-      removeBtn.title = "Hapus screenshot";
-      removeBtn.setAttribute("aria-label", "Hapus screenshot");
+      removeBtn.title = "Remove screenshot";
+      removeBtn.setAttribute("aria-label", "Remove screenshot");
       removeBtn.addEventListener("click", () => {
         if (!isBusy) {
           currentScreenshot = null;
@@ -158,15 +158,15 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
       const info = document.createElement("span");
       info.className = "attachment-chip-text";
       const truncMark = currentClipboard.truncated ? "+" : "";
-      info.textContent = `Clipboard (${currentClipboard.char_count}${truncMark} kar): "${makePreviewSnippet(currentClipboard.text)}"`;
+      info.textContent = `Clipboard (${currentClipboard.char_count}${truncMark} chars): "${makePreviewSnippet(currentClipboard.text)}"`;
       info.title = currentClipboard.text;
 
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "attachment-remove";
       removeBtn.textContent = "×";
-      removeBtn.title = "Hapus lampiran clipboard";
-      removeBtn.setAttribute("aria-label", "Hapus lampiran clipboard");
+      removeBtn.title = "Remove clipboard attachment";
+      removeBtn.setAttribute("aria-label", "Remove clipboard attachment");
       removeBtn.addEventListener("click", () => {
         if (!isBusy) {
           currentClipboard = null;
@@ -188,7 +188,7 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
   const setReplyTarget = (target: ReplyPreview | null) => {
     currentReply = target;
     if (target) {
-      replyLabel.textContent = `Membalas ${target.sender}`;
+      replyLabel.textContent = `Replying to ${target.sender}`;
       replySnippet.textContent = target.snippet;
       replyBar.classList.remove("is-hidden");
       textarea.focus();

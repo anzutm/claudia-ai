@@ -8,6 +8,7 @@ mod llm;
 mod memory;
 mod proactive;
 mod profile;
+mod resource_guard;
 mod secrets;
 mod tray;
 
@@ -18,6 +19,7 @@ use focus::FocusState;
 use llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
 use memory::extractor::MemoryExtractionState;
 use memory::summarizer::SummarizationState;
+use resource_guard::ResourceGuardState;
 use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -53,6 +55,7 @@ pub fn run() {
             app.manage(SummarizationState::default());
             app.manage(OllamaProcessManager::default());
             app.manage(AmbientContextCache::default());
+            app.manage(ResourceGuardState::default());
 
             if let Some(base_url) = startup_ollama_url {
                 let app_handle = app.handle().clone();
@@ -117,6 +120,9 @@ pub fn run() {
             commands::provider::get_provider_settings,
             commands::provider::list_local_ollama_models,
             commands::provider::update_provider_settings,
+            commands::resource_guard::get_resource_guard_state,
+            commands::resource_guard::set_resource_guard_mode,
+            commands::resource_guard::set_dynamic_tint,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

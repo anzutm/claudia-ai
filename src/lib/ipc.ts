@@ -10,6 +10,7 @@ export interface WindowConfig {
 export interface AppearanceConfig {
   theme: string;
   opacity: number;
+  dynamic_tint: boolean;
 }
 
 export interface ProviderConfig {
@@ -67,6 +68,18 @@ export interface OpenAiCompatConfig {
   model: string;
 }
 
+export interface ResourceGuardConfig {
+  enabled: boolean;
+  check_interval_secs: number;
+  enter_debounce_secs: number;
+  exit_debounce_secs: number;
+  detect_fullscreen: boolean;
+  fullscreen_ignore_classes: string[];
+  heavy_processes: string[];
+  unload_ollama_vram: boolean;
+  pause_background_llm: boolean;
+}
+
 export interface AppConfig {
   window: WindowConfig;
   appearance: AppearanceConfig;
@@ -77,6 +90,7 @@ export interface AppConfig {
   actions: ActionsConfig;
   memory: MemoryConfig;
   openai_compat: OpenAiCompatConfig;
+  resource_guard: ResourceGuardConfig;
 }
 
 export interface ApiKeyStatus {
@@ -156,6 +170,7 @@ export interface BootstrapAppStatePayload {
   api_key_status: ApiKeyStatus;
   provider_settings: ProviderSettingsPayload;
   focus_state: FocusSnapshot;
+  resource_guard_state: ResourceGuardSnapshot;
   chat_history: ChatHistoryPayload;
 }
 
@@ -163,6 +178,14 @@ export interface FocusSnapshot {
   enabled: boolean;
   until_timestamp: number | null;
   remaining_secs: number | null;
+}
+
+export interface ResourceGuardSnapshot {
+  active: boolean;
+  mode: "auto" | "manual_on" | "manual_off" | string;
+  reason: string | null;
+  vram_unloaded: boolean;
+  updated_at_ms: number;
 }
 
 export interface ProactiveMessageEvent {
@@ -461,4 +484,18 @@ export async function updateProviderSettings(
   payload: UpdateProviderRequest,
 ): Promise<ProviderSettingsPayload> {
   return invoke<ProviderSettingsPayload>("update_provider_settings", { payload });
+}
+
+export async function getResourceGuardState(): Promise<ResourceGuardSnapshot> {
+  return invoke<ResourceGuardSnapshot>("get_resource_guard_state");
+}
+
+export async function setResourceGuardMode(
+  mode: "auto" | "manual_on" | "manual_off",
+): Promise<ResourceGuardSnapshot> {
+  return invoke<ResourceGuardSnapshot>("set_resource_guard_mode", { mode });
+}
+
+export async function setDynamicTint(enabled: boolean): Promise<AppConfig> {
+  return invoke<AppConfig>("set_dynamic_tint", { enabled });
 }

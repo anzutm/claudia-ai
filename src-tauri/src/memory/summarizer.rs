@@ -11,6 +11,7 @@ use crate::db::DbState;
 use crate::llm::{build_active_provider, LlmMessage, LlmRequest, MessageRole};
 use crate::memory::extractor::MemoryExtractionState;
 use crate::profile::load_or_create_profile;
+use crate::resource_guard::ResourceGuardState;
 
 const FAILURE_COOLDOWN_MS: i64 = 8 * 60 * 1000;
 const LOCAL_OLLAMA_IDLE_SECS: i64 = 35;
@@ -145,6 +146,15 @@ pub async fn run_rolling_summarization(
         return Ok(false);
     }
 
+    if cfg.resource_guard.pause_background_llm
+        && app
+            .try_state::<ResourceGuardState>()
+            .map(|s| s.is_active())
+            .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+
     let db_state = app
         .try_state::<DbState>()
         .ok_or_else(|| "Database state tidak tersedia.".to_string())?;
@@ -245,6 +255,14 @@ pub fn spawn_background_rolling_summary_if_needed(
             return;
         };
         if !cfg.memory.enabled || !cfg.memory.enable_rolling_summary {
+            return;
+        }
+        if cfg.resource_guard.pause_background_llm
+            && app
+                .try_state::<ResourceGuardState>()
+                .map(|s| s.is_active())
+                .unwrap_or(false)
+        {
             return;
         }
         let threshold = cfg.memory.summarize_every_n_overflow_messages.max(6);

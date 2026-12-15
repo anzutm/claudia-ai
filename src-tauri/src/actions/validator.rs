@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use super::app_index::resolve_desktop_app;
 use crate::config::ActionsConfig;
 use crate::llm::ToolRequest;
 
@@ -23,11 +24,11 @@ pub enum PomodoroCommand {
 impl PomodoroCommand {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Start => "Mulai Pomodoro",
-            Self::Stop => "Hentikan Pomodoro",
-            Self::Skip => "Lewati Fase Pomodoro",
-            Self::Add => "Tambah Waktu Pomodoro",
-            Self::Status => "Cek Status Timer Lucid",
+            Self::Start => "Start Pomodoro",
+            Self::Stop => "Stop Pomodoro",
+            Self::Skip => "Skip Pomodoro Phase",
+            Self::Add => "Add Pomodoro Time",
+            Self::Status => "Check Lucid Timer Status",
         }
     }
 }
@@ -51,8 +52,8 @@ impl MediaCommand {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PlayPause => "Play / Pause",
-            Self::Next => "Track Berikutnya",
-            Self::Previous => "Track Sebelumnya",
+            Self::Next => "Next Track",
+            Self::Previous => "Previous Track",
         }
     }
 }
@@ -91,7 +92,9 @@ pub enum ValidatedAction {
         notes_dir: PathBuf,
     },
     LaunchApp {
-        executable: String,
+        desktop_id: String,
+        display_name: String,
+        desktop_path: PathBuf,
     },
 }
 
@@ -113,16 +116,16 @@ impl ValidatedAction {
 
     pub fn action_label(&self) -> &'static str {
         match self {
-            Self::OpenUrl { .. } => "Buka Tautan",
-            Self::MediaControl { .. } => "Kontrol Media",
-            Self::CopyToClipboard { .. } => "Salin ke Clipboard",
-            Self::SetFocusMode { .. } => "Mode Fokus",
+            Self::OpenUrl { .. } => "Open URL",
+            Self::MediaControl { .. } => "Media Control",
+            Self::CopyToClipboard { .. } => "Copy to Clipboard",
+            Self::SetFocusMode { .. } => "Focus Mode",
             Self::SetTimer { .. } => "Timer",
-            Self::PomodoroControl { .. } => "Pomodoro Lucid",
-            Self::ReadClipboard => "Baca Clipboard",
-            Self::WebSearch { .. } => "Cari di Web",
-            Self::CreateNote { .. } => "Buat Catatan",
-            Self::LaunchApp { .. } => "Buka Aplikasi",
+            Self::PomodoroControl { .. } => "Lucid Pomodoro",
+            Self::ReadClipboard => "Read Clipboard",
+            Self::WebSearch { .. } => "Web Search",
+            Self::CreateNote { .. } => "Create Note",
+            Self::LaunchApp { .. } => "Launch App",
         }
     }
 
@@ -150,22 +153,26 @@ impl ValidatedAction {
                 enabled,
                 duration_mins,
             } => match (enabled, duration_mins) {
-                (true, Some(mins)) => format!("Aktifkan ({} menit)", mins),
-                (true, None) => "Aktifkan".to_string(),
-                (false, _) => "Nonaktifkan".to_string(),
+                (true, Some(mins)) => format!("Enable ({}m)", mins),
+                (true, None) => "Enable".to_string(),
+                (false, _) => "Disable".to_string(),
             },
             Self::SetTimer {
                 duration_mins,
                 label,
-            } => format!("{} ({} menit)", label, duration_mins),
+            } => format!("{} ({}m)", label, duration_mins),
             Self::PomodoroControl { command, minutes } => match (command, minutes) {
-                (PomodoroCommand::Add, Some(mins)) => format!("{} (+{} menit)", command.label(), mins),
+                (PomodoroCommand::Add, Some(mins)) => format!("{} (+{}m)", command.label(), mins),
                 _ => command.label().to_string(),
             },
-            Self::ReadClipboard => "Baca teks terbaru dari clipboard".to_string(),
+            Self::ReadClipboard => "Read latest text from clipboard".to_string(),
             Self::WebSearch { query } => query.clone(),
             Self::CreateNote { filename, .. } => filename.clone(),
-            Self::LaunchApp { executable } => executable.clone(),
+            Self::LaunchApp {
+                desktop_id,
+                display_name,
+                ..
+            } => format!("Launch {} ({})", display_name, desktop_id),
         }
     }
 }
@@ -239,24 +246,6 @@ pub fn sanitize_note_filename(raw: &str) -> Result<String, String> {
     }
 
     Ok(format!("{}.md", stem))
-}
-
-pub fn validate_allowed_app(raw: &str, allowed_apps: &[String]) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err("Nama aplikasi tidak valid.".to_string());
-    }
-
-    let matched = allowed_apps
-        .iter()
-        .find(|allowed| allowed.trim() == trimmed)
-        .ok_or_else(|| format!("Aplikasi '{}' tidak ada dalam allowlist.", trimmed))?;
-
-    Ok(matched.trim().to_string())
 }
 
 pub fn validate_tool_request(
@@ -457,9 +446,13 @@ pub fn validate_tool_request(
             let raw_app = req
                 .target
                 .as_deref()
-                .ok_or_else(|| "Nama aplikasi kosong.".to_string())?;
-            let executable = validate_allowed_app(raw_app, &config.allowed_apps)?;
-            Ok(ValidatedAction::LaunchApp { executable })
+                .ok_or_else(|| "Application name is empty.".to_string())?;
+            let resolved = resolve_desktop_app(raw_app, config)?;
+            Ok(ValidatedAction::LaunchApp {
+                desktop_id: resolved.desktop_id,
+                display_name: resolved.name,
+                desktop_path: resolved.desktop_path,
+            })
         }
         other => Err(format!("Aksi '{}' tidak dikenal atau tidak diizinkan.", other)),
     }
@@ -470,17 +463,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_launch_app_against_strict_allowlist() {
-        let allowed = vec!["kitty".to_string(), "firefox".to_string()];
+    fn validates_launch_app_blocks_paths_and_blocked_apps() {
+        let cfg = ActionsConfig::default();
+        let path_req = ToolRequest {
+            action: "launch_app".to_string(),
+            target: Some("/usr/bin/kitty".to_string()),
+            value: None,
+            reason: "test".to_string(),
+        };
+        assert!(validate_tool_request(&path_req, &cfg).is_err());
 
+        let blocked_req = ToolRequest {
+            action: "launch_app".to_string(),
+            target: Some("gparted".to_string()),
+            value: None,
+            reason: "test".to_string(),
+        };
+        assert!(validate_tool_request(&blocked_req, &cfg).is_err());
+
+        let action = ValidatedAction::LaunchApp {
+            desktop_id: "code.desktop".to_string(),
+            display_name: "Visual Studio Code".to_string(),
+            desktop_path: PathBuf::from("/usr/share/applications/code.desktop"),
+        };
         assert_eq!(
-            validate_allowed_app("kitty", &allowed),
-            Ok("kitty".to_string())
+            action.summary_target(),
+            "Launch Visual Studio Code (code.desktop)"
         );
-        assert!(validate_allowed_app("bash", &allowed).is_err());
-        assert!(validate_allowed_app("/usr/bin/kitty", &allowed).is_err());
-        assert!(validate_allowed_app("kitty --hold", &allowed).is_err());
-        assert!(validate_allowed_app("kitty; rm -rf /", &allowed).is_err());
     }
 
     #[test]

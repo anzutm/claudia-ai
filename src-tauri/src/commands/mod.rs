@@ -6,5 +6,6 @@ pub mod focus;
 pub mod memory;
 pub mod proactive;
 pub mod provider;
+pub mod resource_guard;
 pub mod secrets;
 pub mod window;

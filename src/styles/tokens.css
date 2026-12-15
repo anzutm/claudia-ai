@@ -1,23 +1,39 @@
 :root {
-  /* Core Frosted Glass Surfaces (paired with Hyprland native blur) */
-  --bg-main: rgba(19, 19, 24, 0.72);
-  --bg-sidebar: rgba(26, 26, 34, 0.68);
-  --bg-card: rgba(34, 34, 44, 0.56);
-  --bubble-claudia: rgba(36, 36, 47, 0.68);
-  --bg-input: rgba(31, 31, 41, 0.62);
-  --bg-code: rgba(14, 14, 20, 0.72);
+  color-scheme: dark;
 
-  /* Borders & Dividers */
+  /* Permukaan */
+  --bg-main: rgba(20, 20, 20, 0.86);
+  --bg-sidebar: rgba(27, 27, 27, 0.86);
+  --bg-card: rgba(35, 35, 35, 0.80);
+  --bubble-claudia: rgba(38, 38, 38, 0.88);
+  --bg-input: rgba(32, 32, 32, 0.86);
+  --bg-code: rgba(14, 14, 14, 0.90);
+  --bg-solid: #202020;
+  --bg-modal: rgba(25, 25, 25, 0.94);
+  --overlay: rgba(10, 10, 10, 0.68);
+
+  /* Border */
   --border-input: rgba(255, 255, 255, 0.14);
   --border-divider: rgba(255, 255, 255, 0.09);
 
-  /* Typography Colors */
-  --text-primary: #eeedf3;
-  --text-secondary: #a5a4b3;
+  /* Teks */
+  --text-primary: #ededed;
+  --text-secondary: #b4b4b4;
 
-  /* Brand & Status Accents */
-  --accent: #a9b8ff;
-  --accent-text: #15162a;
+  /* Aksen */
+  --accent: #e5e5e5;
+  --accent-text: #171717;
+  --accent-hover: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-active: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 28%, transparent);
+
+  /* Kutipan dan kode di bubble */
+  --quote-user-bg: color-mix(in srgb, var(--accent-text) 14%, transparent);
+  --quote-user-border: color-mix(in srgb, var(--accent-text) 22%, transparent);
+  --quote-user-text: color-mix(in srgb, var(--accent-text) 80%, transparent);
+  --quote-claudia-bg: rgba(20, 20, 20, 0.45);
+
+  /* Status */
   --online-text: #6fe3c8;
   --online-bg: rgba(23, 48, 44, 0.85);
   --mood-text: #f2c66d;
@@ -25,6 +41,11 @@
   --danger: #f87171;
   --danger-bg: rgba(248, 113, 113, 0.14);
   --danger-border: rgba(248, 113, 113, 0.42);
+
+  /* Bayangan */
+  --highlight: rgba(255, 255, 255, 0.08);
+  --shadow-soft: rgba(0, 0, 0, 0.32);
+  --shadow-strong: rgba(0, 0, 0, 0.50);
 
   /* Radii & Spacing */
   --radius-window: 14px;
@@ -40,4 +61,12 @@
     monospace;
 
   --transition-fast: 150ms ease;
+  --transition-ambient: 680ms ease;
+
+  /* Dynamic Ambient Tint (set by theme-engine.ts) */
+  --ambient-tint-primary: transparent;
+  --ambient-tint-secondary: transparent;
+  --ambient-border-tint: var(--border-divider);
+  --avatar-ring-color: var(--accent);
+  --avatar-glow-color: color-mix(in srgb, var(--accent) 18%, transparent);
 }

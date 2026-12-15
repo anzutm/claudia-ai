@@ -9,6 +9,7 @@ import { createSearchModal } from "./components/search-modal";
 import { createSidebar } from "./components/sidebar";
 import { BubbleQueue } from "./lib/bubble-queue";
 import { ChatSfxController } from "./lib/sfx";
+import { applyAmbientTheme } from "./lib/theme-engine";
 import {
   addMemory,
   bootstrapAppState,
@@ -34,7 +35,9 @@ import {
   searchMessages,
   sendMessage,
   setApiKey,
+  setDynamicTint,
   setFocusMode,
+  setResourceGuardMode,
   updateMemory,
   updateProviderSettings,
   type ApiKeyStatus,
@@ -42,6 +45,7 @@ import {
   type MessageRecord,
   type ProactiveMessageEvent,
   type ProviderSettingsPayload,
+  type ResourceGuardSnapshot,
   type StreamBubbleEvent,
   type ToolStatusEvent,
 } from "./lib/ipc";
@@ -74,7 +78,7 @@ function buildPendingNote(payload: ComposerSubmitPayload): string | null {
     notes.push(`Screenshot ${payload.screenshot.width}×${payload.screenshot.height}`);
   }
   if (payload.clipboard) {
-    notes.push(`Clipboard (${payload.clipboard.char_count} kar)`);
+    notes.push(`Clipboard (${payload.clipboard.char_count} chars)`);
   }
   return notes.length > 0 ? notes.join(" · ") : null;
 }
@@ -94,6 +98,15 @@ async function bootstrap(): Promise<void> {
     until_timestamp: null,
     remaining_secs: null,
   };
+  let currentGuardState: ResourceGuardSnapshot = {
+    active: false,
+    mode: "auto",
+    reason: null,
+    vram_unloaded: false,
+    updated_at_ms: 0,
+  };
+  let currentEmotion = "neutral";
+  let dynamicTintEnabled = true;
   let activeSessionId: string | null = null;
   let lastFailedSubmit: ComposerSubmitPayload | null = null;
   let isBusy = false;
@@ -147,6 +160,18 @@ async function bootstrap(): Promise<void> {
         searchModalController.close();
         return;
       }
+      if (memoryModalController?.isOpen()) {
+        memoryModalController.close();
+        return;
+      }
+      if (providerModalController?.isOpen()) {
+        providerModalController.close();
+        return;
+      }
+      if (apiKeyModalController?.isOpen()) {
+        apiKeyModalController.close();
+        return;
+      }
       if (root.classList.contains("is-sidebar-open")) {
         closeMobileSidebar();
       }
@@ -163,8 +188,26 @@ async function bootstrap(): Promise<void> {
       chatFeedController.appendMessage(msg);
       sfx.playBubbleChime(index, emotion);
     },
-    onEmotionChange: (emotion) => sidebarController.setExpression(emotion),
+    onEmotionChange: (emotion) => syncExpression(emotion),
   });
+
+  const syncExpression = (emotion: string) => {
+    currentEmotion = emotion;
+    sidebarController.setExpression(emotion);
+    applyAmbientTheme(root, emotion, dynamicTintEnabled);
+  };
+
+  window.setInterval(() => {
+    if (dynamicTintEnabled) {
+      applyAmbientTheme(root, currentEmotion, true);
+    }
+  }, 15 * 60_000);
+
+  const applyResourceGuardSnapshot = (snapshot: ResourceGuardSnapshot) => {
+    currentGuardState = snapshot;
+    headerController.setResourceGuardState(snapshot);
+    sidebarController.setResourceGuardState(snapshot);
+  };
 
   const syncFocusExpiryTimer = () => {
     const needsTimer = currentFocusState.enabled && currentFocusState.until_timestamp !== null;
@@ -262,7 +305,7 @@ async function bootstrap(): Promise<void> {
           chatFeedController.removeElement(el);
         }
         streamedEls = [];
-        sidebarController.setExpression(response.emotion);
+        syncExpression(response.emotion);
         for (let idx = 0; idx < response.assistant_messages.length; idx += 1) {
           chatFeedController.appendMessage(response.assistant_messages[idx]);
           if (idx >= alreadyStreamedCount) {
@@ -312,7 +355,7 @@ async function bootstrap(): Promise<void> {
     try {
       const nextSession = await resetChatSession();
       activeSessionId = nextSession.session_id;
-      sidebarController.setExpression("happy");
+      syncExpression("happy");
       chatFeedController.setMessages([
         createWelcomeMessage(nextSession.session_id, nextSession.welcome_message),
       ]);
@@ -340,6 +383,38 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const handleToggleResourceGuard = async (manualOff: boolean) => {
+    let targetMode: "auto" | "manual_on" | "manual_off";
+    if (manualOff) {
+      targetMode = currentGuardState.mode === "manual_off" ? "auto" : "manual_off";
+    } else if (currentGuardState.mode === "manual_off" || currentGuardState.active) {
+      targetMode = "auto";
+    } else {
+      targetMode = "manual_on";
+    }
+    try {
+      const next = await setResourceGuardMode(targetMode);
+      applyResourceGuardSnapshot(next);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      chatFeedController.showError(message, {
+        canRetry: false,
+        showApiKeyButton: false,
+      });
+    }
+  };
+
+  const handleToggleDynamicTint = async (enabled: boolean) => {
+    dynamicTintEnabled = enabled;
+    sidebarController.setDynamicTintEnabled(enabled);
+    applyAmbientTheme(root, currentEmotion, enabled);
+    try {
+      await setDynamicTint(enabled);
+    } catch {
+      // Keep UI responsive even if saving config fails.
+    }
+  };
+
   const openProviderModal = () => {
     void getProviderSettings()
       .then((settings) => {
@@ -363,8 +438,8 @@ async function bootstrap(): Promise<void> {
       }
     },
     onOpenProvider: openProviderModal,
-    onOpenMemory: () => {
-      memoryModalController.open();
+    onToggleDynamicTint: (enabled) => {
+      void handleToggleDynamicTint(enabled);
     },
   });
 
@@ -379,6 +454,9 @@ async function bootstrap(): Promise<void> {
     onToggleSound: () => {
       const muted = sfx.toggleMuted();
       headerController.setSoundMuted(muted);
+    },
+    onToggleResourceGuard: (manualOff) => {
+      void handleToggleResourceGuard(manualOff);
     },
     onToggleFocus: (indefinite) => {
       void handleToggleFocus(indefinite);
@@ -523,6 +601,10 @@ async function bootstrap(): Promise<void> {
     applyFocusSnapshot(event.payload);
   });
 
+  void listen<ResourceGuardSnapshot>("claudia://resource-guard-changed", (event) => {
+    applyResourceGuardSnapshot(event.payload);
+  });
+
   void listen<ProactiveMessageEvent>("claudia://proactive-message", (event) => {
     const payload = event.payload;
     if (activeSessionId && payload.session_id !== activeSessionId) {
@@ -535,7 +617,7 @@ async function bootstrap(): Promise<void> {
         chatFeedController.appendMessage(payload.messages[idx]);
         sfx.playBubbleChime(idx, payload.emotion);
       }
-      sidebarController.setExpression(payload.emotion);
+      syncExpression(payload.emotion);
     }
   });
 
@@ -546,7 +628,7 @@ async function bootstrap(): Promise<void> {
     }
 
     chatFeedController.hideTyping();
-    sidebarController.setExpression(payload.emotion);
+    syncExpression(payload.emotion);
     const streamMsg: MessageRecord = {
       id: "",
       session_id: activeSessionId ?? "",
@@ -593,12 +675,16 @@ async function bootstrap(): Promise<void> {
       api_key_status: keyStatus,
       provider_settings: providerSettings,
       focus_state: focusSnapshot,
+      resource_guard_state: guardSnapshot,
       chat_history: history,
     } = boot;
 
     activeSessionId = history.session_id;
     currentProviderSettings = providerSettings;
+    dynamicTintEnabled = config.appearance.dynamic_tint ?? true;
+    sidebarController.setDynamicTintEnabled(dynamicTintEnabled);
     applyFocusSnapshot(focusSnapshot);
+    applyResourceGuardSnapshot(guardSnapshot);
 
     sidebarController.setModelName(providerSettings.active_model_display, `Config: ${configPath}`);
     sidebarController.setContextEnabled(config.context.enabled);
@@ -615,13 +701,13 @@ async function bootstrap(): Promise<void> {
       chatFeedController.setMessages([
         createWelcomeMessage(history.session_id, history.welcome_message),
       ]);
-      sidebarController.setExpression("happy");
+      syncExpression("happy");
     } else {
       chatFeedController.setMessages(history.messages);
       const lastAssistant = [...history.messages]
         .reverse()
         .find((m) => m.role === "assistant" && m.emotion);
-      sidebarController.setExpression(lastAssistant?.emotion ?? "neutral");
+      syncExpression(lastAssistant?.emotion ?? "neutral");
     }
 
     if (!keyReady) {
@@ -631,7 +717,7 @@ async function bootstrap(): Promise<void> {
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    chatFeedController.showError(`Gagal memuat sesi awal: ${message}`, {
+    chatFeedController.showError(`Failed to load initial session: ${message}`, {
       canRetry: false,
       showApiKeyButton: true,
     });

@@ -8,6 +8,7 @@ export interface ApiKeyModalActions {
 
 export interface ApiKeyModalController {
   element: HTMLElement;
+  isOpen: () => boolean;
   open: (status: ApiKeyStatus) => void;
   close: () => void;
   updateStatus: (status: ApiKeyStatus) => void;
@@ -15,12 +16,12 @@ export interface ApiKeyModalController {
 
 function formatStatusLabel(status: ApiKeyStatus): string {
   if (!status.has_api_key) {
-    return "Status: Belum ada Gemini API key";
+    return "Status: No Gemini API key configured";
   }
   if (status.source === "env") {
-    return `Status: Aktif via env CLAUDIA_GEMINI_API_KEY (${status.masked_preview ?? "••••"})`;
+    return `Status: Active via env CLAUDIA_GEMINI_API_KEY (${status.masked_preview ?? "••••"})`;
   }
-  return `Status: Tersimpan di secrets.toml (${status.masked_preview ?? "••••"})`;
+  return `Status: Saved in secrets.toml (${status.masked_preview ?? "••••"})`;
 }
 
 export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalController {
@@ -44,7 +45,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   closeIconBtn.type = "button";
   closeIconBtn.className = "icon-btn";
   closeIconBtn.textContent = "×";
-  closeIconBtn.title = "Tutup";
+  closeIconBtn.title = "Close";
   closeIconBtn.setAttribute("aria-label", "Close modal");
 
   head.append(title, closeIconBtn);
@@ -55,7 +56,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   const helperText = document.createElement("p");
   helperText.className = "modal-helper";
   helperText.textContent =
-    "Disimpan lokal di ~/.config/claudia/secrets.toml (mode 0600), terpisah dari repositori.";
+    "Stored locally in ~/.config/claudia/secrets.toml (0600 mode), separate from the repository.";
 
   const form = document.createElement("form");
   form.className = "modal-form";
@@ -63,7 +64,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   const input = document.createElement("input");
   input.type = "password";
   input.className = "modal-input";
-  input.placeholder = "Tempel Gemini API key (AIza...)";
+  input.placeholder = "Paste Gemini API key (AIza...)";
   input.autocomplete = "off";
   input.spellcheck = false;
 
@@ -76,12 +77,12 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   const clearBtn = document.createElement("button");
   clearBtn.type = "button";
   clearBtn.className = "pill-btn pill-btn-danger";
-  clearBtn.textContent = "Hapus";
+  clearBtn.textContent = "Clear";
 
   const saveBtn = document.createElement("button");
   saveBtn.type = "submit";
   saveBtn.className = "pill-btn pill-btn-accent";
-  saveBtn.textContent = "Simpan";
+  saveBtn.textContent = "Save";
 
   btnRow.append(clearBtn, saveBtn);
   form.append(input, feedback, btnRow);
@@ -121,13 +122,13 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
     event.preventDefault();
     const raw = input.value.trim();
     if (!raw) {
-      setFeedback("Masukkan API key terlebih dahulu.", true);
+      setFeedback("Please enter an API key first.", true);
       return;
     }
 
     saveBtn.disabled = true;
     clearBtn.disabled = true;
-    setFeedback("Menyimpan API key…");
+    setFeedback("Saving API key…");
 
     void actions
       .onSave(raw)
@@ -135,7 +136,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
         applyStatus(newStatus);
         actions.onStatusUpdated(newStatus);
         input.value = "";
-        setFeedback("API key tersimpan aman.");
+        setFeedback("API key saved securely.");
         window.setTimeout(close, 350);
       })
       .catch((err: unknown) => {
@@ -150,7 +151,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   clearBtn.addEventListener("click", () => {
     saveBtn.disabled = true;
     clearBtn.disabled = true;
-    setFeedback("Menghapus API key…");
+    setFeedback("Clearing API key…");
 
     void actions
       .onClear()
@@ -159,8 +160,8 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
         actions.onStatusUpdated(newStatus);
         setFeedback(
           newStatus.source === "env"
-            ? "File key dihapus, tetapi env CLAUDIA_GEMINI_API_KEY masih aktif."
-            : "API key berhasil dihapus.",
+            ? "Key file cleared, but env CLAUDIA_GEMINI_API_KEY is still active."
+            : "API key cleared.",
         );
       })
       .catch((err: unknown) => {
@@ -174,6 +175,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
 
   return {
     element: backdrop,
+    isOpen: () => !backdrop.classList.contains("is-hidden"),
     open(status: ApiKeyStatus) {
       applyStatus(status);
       setFeedback(null);

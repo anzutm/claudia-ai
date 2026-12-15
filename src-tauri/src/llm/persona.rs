@@ -134,7 +134,7 @@ Aturan Format Balasan (JSON Wajib):
      * "copy_to_clipboard": target = null, value = teks yang disalin.
      * "open_url": target = URL http/https, value = null.
      * "create_note": target = nama_file.md (tanpa spasi), value = isi markdown.
-     * "launch_app": target = executable di allowlist, value = null.
+     * "launch_app": target = nama aplikasi/PWA terpasang (mis. "kitty", "vscode", "youtube"), value = null. Untuk situs web biasa yang bukan app terpasang, gunakan "open_url".
 6. Jika pesan menyertakan konteks kutipan [Membalas: "..."], tanggapi dengan menyambung pesan yang dikutip tersebut.
 
 Contoh Gaya Dialog (Few-Shot):

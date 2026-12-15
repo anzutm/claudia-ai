@@ -195,8 +195,8 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       replyBtn.type = "button";
       replyBtn.className = "message-reply-btn";
       replyBtn.textContent = "Reply";
-      replyBtn.title = "Balas pesan ini";
-      replyBtn.setAttribute("aria-label", `Balas pesan dari ${senderLabel}`);
+      replyBtn.title = "Reply to this message";
+      replyBtn.setAttribute("aria-label", `Reply to ${senderLabel}`);
       replyBtn.addEventListener("click", () => {
         callbacks.onReplySelect({
           id: message.id,
@@ -344,18 +344,18 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       const allowBtn = document.createElement("button");
       allowBtn.type = "button";
       allowBtn.className = "pill-btn pill-btn-accent";
-      allowBtn.textContent = "Izinkan";
+      allowBtn.textContent = "Allow";
 
       const alwaysAllowBtn = document.createElement("button");
       alwaysAllowBtn.type = "button";
       alwaysAllowBtn.className = "pill-btn pill-btn-mood";
-      alwaysAllowBtn.textContent = "Selalu Izinkan";
-      alwaysAllowBtn.title = "Izinkan jenis aksi ini secara permanen ke depannya";
+      alwaysAllowBtn.textContent = "Always Allow";
+      alwaysAllowBtn.title = "Permanently allow this action type";
 
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "pill-btn";
-      rejectBtn.textContent = "Tolak";
+      rejectBtn.textContent = "Deny";
 
       const statusText = document.createElement("span");
       statusText.className = "action-card-status is-hidden";
@@ -380,11 +380,11 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
           const statusLabel =
             result.status === "executed"
               ? alwaysAllow
-                ? "Selalu Diizinkan"
-                : "Dijalankan"
+                ? "Always Allowed"
+                : "Executed"
               : result.status === "rejected"
-                ? "Dibatalkan"
-                : "Gagal";
+                ? "Denied"
+                : "Failed";
           statusText.textContent = `${statusLabel}: ${result.message}`;
           statusText.classList.add(`is-${result.status}`);
           statusText.classList.remove("is-hidden");
@@ -393,7 +393,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
           alwaysAllowBtn.classList.add("is-hidden");
           rejectBtn.classList.add("is-hidden");
           const msg = err instanceof Error ? err.message : String(err);
-          statusText.textContent = `Gagal: ${msg}`;
+          statusText.textContent = `Failed: ${msg}`;
           statusText.classList.add("is-failed");
           statusText.classList.remove("is-hidden");
         }
@@ -467,13 +467,13 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       }
     },
     showTyping(label?: string) {
-      typingLabel.textContent = label && label.trim() ? label.trim() : "Claudia sedang mengetik";
+      typingLabel.textContent = label && label.trim() ? label.trim() : "Claudia is typing";
       typingRow.classList.remove("is-hidden");
       scrollToBottom(true);
     },
     hideTyping() {
       typingRow.classList.add("is-hidden");
-      typingLabel.textContent = "Claudia sedang mengetik";
+      typingLabel.textContent = "Claudia is typing";
     },
     focusMessage(messageId: string): boolean {
       const target = messagesList.querySelector<HTMLElement>(
@@ -510,7 +510,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         const retryBtn = document.createElement("button");
         retryBtn.type = "button";
         retryBtn.className = "pill-btn pill-btn-accent";
-        retryBtn.textContent = "Coba Lagi";
+        retryBtn.textContent = "Retry";
         retryBtn.addEventListener("click", () => {
           callbacks.onRetry();
         });
@@ -521,7 +521,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         const keyBtn = document.createElement("button");
         keyBtn.type = "button";
         keyBtn.className = "pill-btn pill-btn-mood";
-        keyBtn.textContent = "Atur API Key";
+        keyBtn.textContent = "Set API Key";
         keyBtn.addEventListener("click", () => {
           callbacks.onOpenApiKey();
         });

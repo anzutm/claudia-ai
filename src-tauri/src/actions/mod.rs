@@ -1,3 +1,4 @@
+pub mod app_index;
 pub mod validator;
 pub mod web_search;
 
@@ -216,11 +217,11 @@ pub async fn execute_validated_action(
 
             if snapshot.enabled {
                 match duration_mins {
-                    Some(m) => Ok(format!("Mode Fokus aktif selama {} menit.", m)),
-                    None => Ok("Mode Fokus diaktifkan.".to_string()),
+                    Some(m) => Ok(format!("Focus Mode active for {} min.", m)),
+                    None => Ok("Focus Mode enabled.".to_string()),
                 }
             } else {
-                Ok("Mode Fokus dimatikan.".to_string())
+                Ok("Focus Mode disabled.".to_string())
             }
         }
         ValidatedAction::SetTimer {
@@ -230,7 +231,7 @@ pub async fn execute_validated_action(
             let seconds_arg = timer_minutes_to_seconds_arg(duration_mins);
             if run_qs_timer_ipc(&["start", &seconds_arg]).await.is_ok() {
                 return Ok(format!(
-                    "Timer Lucid dipasang: {} ({} menit).",
+                    "Lucid timer set: {} ({} min).",
                     label, duration_mins
                 ));
             }
@@ -279,7 +280,7 @@ pub async fn execute_validated_action(
                 let _ = tokio::time::timeout(ACTION_CLI_TIMEOUT, notify_cmd.output()).await;
             });
 
-            Ok(format!("{} dipasang untuk {} menit.", label, duration_mins))
+            Ok(format!("{} set for {} min.", label, duration_mins))
         }
         ValidatedAction::PomodoroControl { command, minutes } => {
             let result = match command {
@@ -353,14 +354,44 @@ pub async fn execute_validated_action(
 
             Ok(format!("Catatan disimpan: {}", target_path.display()))
         }
-        ValidatedAction::LaunchApp { executable } => {
-            std::process::Command::new(&executable)
+        ValidatedAction::LaunchApp {
+            desktop_id,
+            display_name,
+            desktop_path,
+        } => {
+            let mut launched = false;
+            if let Ok(mut child) = std::process::Command::new("gtk-launch")
+                .arg(&desktop_id)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|err| format!("Gagal membuka aplikasi '{}': {}", executable, err))?;
-            Ok(format!("Aplikasi '{}' dijalankan.", executable))
+            {
+                // Brief check for immediate failure (e.g. missing .desktop in gtk-launch path)
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                match child.try_wait() {
+                    Ok(Some(status)) if !status.success() => {}
+                    _ => launched = true,
+                }
+            }
+
+            if !launched {
+                std::process::Command::new("gio")
+                    .arg("launch")
+                    .arg(&desktop_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|err| {
+                        format!(
+                            "Failed to launch {} ({}): {}",
+                            display_name, desktop_id, err
+                        )
+                    })?;
+            }
+
+            Ok(format!("Launched {} ({}).", display_name, desktop_id))
         }
     }
 }
