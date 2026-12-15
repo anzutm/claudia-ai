@@ -39,9 +39,11 @@ pub async fn confirm_local_action(
 
 #[tauri::command]
 pub fn reject_local_action(
+    turns: State<'_, super::read_turn::ReadTurns>,
     action_id: String,
     store: State<'_, PendingActionStore>,
 ) -> Result<ActionExecutionResult, String> {
+    turns.take(action_id.trim());
     let _ = store.remove(action_id.trim())?;
     Ok(ActionExecutionResult {
         action_id,

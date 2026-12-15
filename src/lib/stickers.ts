@@ -108,18 +108,33 @@ export function buildStickerElement(rawId: string): HTMLElement | null {
   svgHost.className = "sticker-svg-host is-hidden";
   svgHost.innerHTML = meta.svg;
 
-  let triedWebp = false;
+  const STICKER_TO_AVATAR: Record<string, string> = {
+    cheer: "happy",
+    smug: "smug",
+    shy: "happy",
+    sleepy: "neutral",
+    thinking: "thinking",
+    pat: "happy",
+  };
+  const fallbackEmotion = STICKER_TO_AVATAR[id] ?? "neutral";
+  const candidates = [
+    `/stickers/${encodeURIComponent(id)}.png`,
+    `/stickers/${encodeURIComponent(id)}.webp`,
+    `/avatar/claudia-${fallbackEmotion}.png`,
+  ];
+
+  let idx = 0;
   img.addEventListener("error", () => {
-    if (!triedWebp) {
-      triedWebp = true;
-      img.src = `/stickers/${encodeURIComponent(id)}.webp`;
+    idx += 1;
+    if (idx < candidates.length) {
+      img.src = candidates[idx];
       return;
     }
     img.classList.add("is-hidden");
     svgHost.classList.remove("is-hidden");
   });
 
-  img.src = `/stickers/${encodeURIComponent(id)}.png`;
+  img.src = candidates[0];
 
   const caption = document.createElement("span");
   caption.className = "sticker-caption";

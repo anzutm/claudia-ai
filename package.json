@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "dev:linux": "WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri dev"
+    "dev:linux": "if [ -z \"$WAYLAND_DISPLAY\" ] || [ \"$GDK_BACKEND\" = x11 ]; then export WEBKIT_DISABLE_DMABUF_RENDERER=${WEBKIT_DISABLE_DMABUF_RENDERER:-1}; fi; tauri dev"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

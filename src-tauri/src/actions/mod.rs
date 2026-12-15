@@ -36,6 +36,7 @@ pub struct PendingActionPayload {
     pub target_summary: String,
     pub reason: String,
     pub expires_at: i64,
+    pub sends_to_provider: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +127,7 @@ impl PendingActionStore {
             target_summary: validated.summary_target(),
             reason: req.reason.clone(),
             expires_at,
+            sends_to_provider: false,
         };
 
         let mut guard = self.0.lock().ok()?;

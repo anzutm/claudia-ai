@@ -693,34 +693,122 @@ pub fn get_last_message_timestamp(
     .map_err(|err| format!("Failed to query last message timestamp: {}", err))
 }
 
+fn read_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
+    Ok(MemoryItem {
+        id: row.get(0)?,
+        category: row.get(1)?,
+        content: row.get(2)?,
+        importance: row.get::<_, i64>(3)?.clamp(1, 5) as u8,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+fn query_memories(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<MemoryItem>, String> {
+    (|| {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params, read_memory)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    })()
+    .map_err(|err| format!("Failed to read memories: {err}"))
+}
+
 pub fn list_all_memories(conn: &Connection) -> Result<Vec<MemoryItem>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, category, content, importance, created_at, updated_at
-             FROM memories
-             ORDER BY importance DESC, updated_at DESC",
-        )
-        .map_err(|err| format!("Failed to prepare memories query: {}", err))?;
+    query_memories(conn,
+        "SELECT id, category, content, importance, created_at, updated_at
+         FROM memories ORDER BY importance DESC, updated_at DESC, id", [])
+}
 
-    let rows = stmt
-        .query_map([], |row| {
-            let imp: i64 = row.get(3)?;
-            Ok(MemoryItem {
-                id: row.get(0)?,
-                category: row.get(1)?,
-                content: row.get(2)?,
-                importance: imp.clamp(1, 5) as u8,
-                created_at: row.get(4)?,
-                updated_at: row.get(5)?,
-            })
-        })
-        .map_err(|err| format!("Failed to load memories: {}", err))?;
+pub fn get_core_memories(
+    conn: &Connection, min_importance: u8, limit: usize,
+) -> Result<Vec<MemoryItem>, String> {
+    query_memories(conn,
+        "SELECT id, category, content, importance, created_at, updated_at
+         FROM memories WHERE importance >= ?1
+         ORDER BY importance DESC, updated_at DESC, id LIMIT ?2",
+        params![min_importance, limit.min(6) as i64])
+}
 
-    let mut items = Vec::new();
-    for item in rows {
-        items.push(item.map_err(|err| format!("Failed to read memory row: {}", err))?);
+pub fn get_memories_by_category(conn: &Connection, category: &str) -> Result<Vec<MemoryItem>, String> {
+    query_memories(conn,
+        "SELECT id, category, content, importance, created_at, updated_at
+         FROM memories WHERE category = ?1 ORDER BY updated_at DESC, id",
+        params![category])
+}
+
+pub(crate) fn memory_keywords(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "yang", "dan", "atau", "ini", "itu", "aku", "saya", "kamu", "dia", "clau", "claudia",
+        "apa", "ada", "dari", "untuk", "dengan", "pada", "tentang", "the", "and", "for",
+        "with", "what", "about", "this", "that", "you", "are", "was", "have", "how", "can",
+    ];
+    let mut keywords = Vec::new();
+    for word in text.split(|ch: char| !ch.is_alphanumeric()) {
+        if word.len() < 2 || word.len() > 64 {
+            continue;
+        }
+        let word = word.to_lowercase();
+        if !STOP.contains(&word.as_str()) && !keywords.contains(&word) {
+            keywords.push(word);
+            if keywords.len() == 16 {
+                break;
+            }
+        }
     }
-    Ok(items)
+    keywords
+}
+
+pub fn search_relevant_memories(
+    conn: &Connection, query_text: &str, limit: usize,
+) -> Result<Vec<MemoryItem>, String> {
+    let tokens = memory_keywords(query_text);
+    let limit = limit.min(32) as i64;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    if !tokens.is_empty() {
+        let expression = tokens.iter().map(|word| format!(r#""{word}"*"#))
+            .collect::<Vec<_>>().join(" OR ");
+        let matches = query_memories(conn,
+            "SELECT m.id, m.category, m.content, m.importance, m.created_at, m.updated_at
+             FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
+             WHERE memories_fts MATCH ?1
+             ORDER BY bm25(memories_fts, 1.0, 0.15) - 0.22 * m.importance,
+                      m.updated_at DESC, m.id LIMIT ?2",
+            params![expression, limit])?;
+        if !matches.is_empty() {
+            return Ok(matches);
+        }
+    }
+    // Single-character terms can still match literally. Empty/stop-word queries add no noise.
+    let terms = if tokens.is_empty() {
+        let literal = query_text.trim();
+        if literal.chars().count() != 1 || !literal.chars().all(char::is_alphanumeric) {
+            return Ok(Vec::new());
+        }
+        vec![literal.to_lowercase()]
+    } else {
+        tokens
+    };
+    let json = serde_json::json!(terms);
+    query_memories(conn,
+        "SELECT m.id, m.category, m.content, m.importance, m.created_at, m.updated_at
+         FROM memories m JOIN json_each(?1) k ON
+             (CASE WHEN length(k.value) = 1 THEN lower(m.content) = k.value
+                   ELSE m.content LIKE '%' || k.value || '%' END)
+         GROUP BY m.id
+         ORDER BY COUNT(*) DESC, m.importance DESC, m.updated_at DESC, m.id LIMIT ?2",
+        params![json.to_string(), limit])
+}
+
+pub fn update_memory_entry(
+    conn: &Connection, original: &MemoryItem, content: &str, importance: u8,
+) -> Result<MemoryItem, String> {
+    update_memory(conn, &original.id, &original.category, content, importance)
 }
 
 pub fn insert_memory(
@@ -768,7 +856,7 @@ pub fn update_memory(
         .map_err(|err| format!("Failed to update memory: {}", err))?;
 
     if affected == 0 {
-        return Err("Memori tidak ditemukan.".to_string());
+        return Err("Memory not found.".to_string());
     }
 
     conn.query_row(
@@ -796,7 +884,7 @@ pub fn delete_memory_by_id(conn: &Connection, id: &str) -> Result<(), String> {
         .execute("DELETE FROM memories WHERE id = ?1", params![id])
         .map_err(|err| format!("Failed to delete memory: {}", err))?;
     if affected == 0 {
-        return Err("Memori tidak ditemukan.".to_string());
+        return Err("Memory not found.".to_string());
     }
     Ok(())
 }

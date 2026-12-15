@@ -62,6 +62,15 @@ pub(crate) fn summarize_snapshot(
 }
 
 #[tauri::command]
+pub fn set_context_enabled(enabled: bool, config_state: State<'_, ConfigState>) -> Result<(), String> {
+    config_state.update_and_save(|cfg| {
+        cfg.context.enabled = enabled;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_ambient_context_preview(
     force_refresh: Option<bool>,
     config_state: State<'_, ConfigState>,

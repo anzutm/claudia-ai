@@ -53,6 +53,7 @@ pub fn run() {
             app.manage(db_state);
             app.manage(FocusState::default());
             app.manage(PendingActionStore::default());
+            app.manage(commands::read_turn::ReadTurns::default());
             app.manage(MemoryExtractionState::default());
             app.manage(SummarizationState::default());
             app.manage(OllamaProcessManager::default());
@@ -85,6 +86,8 @@ pub fn run() {
                 if let Some(main_window) = app.get_webview_window("main") {
                     let _ = main_window.hide();
                 }
+            } else {
+                overlay::on_main_shown(app.handle());
             }
 
             Ok(())
@@ -111,7 +114,9 @@ pub fn run() {
             commands::chat::load_chat_history_including,
             commands::chat::search_messages,
             commands::chat::send_message,
+            commands::read_turn::resume_read_turn,
             commands::chat::reset_chat_session,
+            commands::context::set_context_enabled,
             commands::context::get_ambient_context_preview,
             commands::context::read_clipboard_text,
             commands::context::capture_screenshot,

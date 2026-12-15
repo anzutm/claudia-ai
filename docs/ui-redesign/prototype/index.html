@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Claudia · Ambang</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <canvas id="wallpaper" aria-hidden="true"></canvas>
+  <div id="waybar" aria-hidden="true">
+    <div><i data-icon="linux"></i><b></b><b></b><b></b><b></b></div>
+    <time>Tue, Dec 15 <span>21:08</span></time>
+    <div><i data-icon="sound"></i><i data-icon="wifi"></i><i data-icon="battery"></i>84%</div>
+  </div>
+
+  <main id="stage">
+    <div id="anchor">
+      <section id="window" aria-label="Claudia conversation">
+        <header id="bar">
+          <button data-icon="side" data-open="sidebar" title="Conversations"></button>
+          <div id="drag"><strong>Claudia</strong><i data-icon="stars"></i></div>
+          <button id="context" title="Desktop context"><i data-icon="monitor"></i></button>
+          <button data-icon="search" data-open="search" title="Search conversations (Ctrl+F)"></button>
+          <button data-icon="more" data-open="menu" title="More options"></button>
+          <button data-icon="minus" id="minimize" title="Minimize to Peek"></button>
+        </header>
+        <div id="reading">
+          <div id="feed" role="log" aria-label="Messages" tabindex="0"></div>
+          <button id="latest" data-icon="down" aria-label="Go to latest message" hidden></button>
+        </div>
+        <footer>
+          <form id="composer">
+            <div id="extras"></div>
+            <div class="entry">
+              <button type="button" data-icon="plus" data-open="attach" aria-label="Add attachment"></button>
+              <textarea rows="1" id="draft" placeholder="Message Claudia…" aria-label="Message Claudia"></textarea>
+              <button class="send" id="send" data-icon="send" aria-label="Send message" disabled></button>
+            </div>
+          </form>
+        </footer>
+        <div id="toast" role="status" hidden></div>
+      </section>
+
+      <section id="peek" aria-label="Floating Peek" hidden>
+        <div class="line">
+          <strong id="peekTitle">Quick Ask</strong>
+          <button id="restore" title="Open main window"><i data-icon="expand"></i>Open chat</button>
+          <button id="collapse" data-icon="x" aria-label="Return to idle"></button>
+        </div>
+        <div id="peekLog" role="log"></div>
+        <div id="peekActions"></div>
+        <form class="entry" id="quick">
+          <input id="ask" aria-label="Quick Ask" placeholder="Ask Claudia…" autocomplete="off">
+          <button class="send" data-icon="send" aria-label="Send question" disabled></button>
+        </form>
+      </section>
+      <button id="portrait" aria-label="Claudia’s profile">
+        <span id="poses"></span><span class="sill"></span>
+      </button>
+      <div id="shade" hidden><section id="sheet" tabindex="-1" role="dialog" aria-modal="true"></section></div>
+    </div>
+  </main>
+
+  <aside id="controls" aria-label="Prototype controls">
+    <div class="line"><i data-icon="tune"></i><strong>Preview</strong>
+      <button id="hide" data-icon="x" title="Hide controls (P)"></button>
+    </div>
+    <div class="segments" id="view" aria-label="View">
+      <button value="main">Main window</button><button value="peek">Floating Peek</button>
+    </div>
+    <label>Window size</label>
+    <div class="segments" id="size" aria-label="Window size">
+      <button value="420">420 × 640</button><button value="360">360 × 500</button>
+    </div>
+    <label>Desktop</label>
+    <div class="segments" id="desktop" aria-label="Desktop wallpaper">
+      <button value="dark"><i data-icon="moon"></i>Dark</button><button value="bright"><i data-icon="sun"></i>Bright</button>
+    </div>
+    <label>Avatar size</label>
+    <div class="segments" id="scale" aria-label="Avatar size">
+      <button value="52">52 px</button><button value="60">60 px</button><button value="64">64 px</button><button value="68">68 px</button>
+    </div>
+    <div class="option"><label for="emotion">Expression</label>
+      <select id="emotion"><option>Neutral</option><option>Happy</option><option>Thinking</option><option>Smug</option><option>Worried</option><option>Annoyed</option></select>
+    </div>
+    <div class="option"><label for="scene">State</label>
+      <select id="scene"><option>Conversation</option><option>Empty</option><option>Permission</option><option>Error</option></select>
+    </div>
+    <button id="incoming" hidden><i data-icon="bell"></i>Incoming message</button>
+    <div class="option">Ambient tint<button role="switch" aria-label="Ambient tint" id="tint"></button></div>
+    <div class="option">Reduced motion<button role="switch" aria-label="Reduced motion" id="reduce"></button></div>
+    <button id="reset"><i data-icon="reset"></i>Reset demo</button>
+  </aside>
+  <button id="show" title="Show controls (P)" data-icon="tune" hidden></button>
+</body>
+</html>

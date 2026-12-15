@@ -82,7 +82,7 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
   const searchInput = document.createElement("input");
   searchInput.type = "search";
   searchInput.className = "modal-input";
-  searchInput.placeholder = "Search keywords in current chat session (Ctrl+F)…";
+  searchInput.placeholder = "Search this conversation…";
   searchInput.setAttribute("aria-label", "Search chat history keywords");
 
   const statusText = document.createElement("p");

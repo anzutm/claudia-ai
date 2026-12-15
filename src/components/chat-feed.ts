@@ -1,7 +1,9 @@
+import { icon } from "./ambang";
 import {
   runDirectMediaControl,
   runDirectTimerControl,
   type ActionExecutionResult,
+  type FailedSummary,
   type LiveCardHint,
   type MessageRecord,
   type PendingActionPayload,
@@ -19,6 +21,7 @@ export interface ChatFeedCallbacks {
   onReplySelect: (target: ReplyPreview) => void;
   onRetry: () => void;
   onOpenApiKey: () => void;
+  onResumeRead: (id: string, alwaysAllow?: boolean) => Promise<void>;
   onConfirmAction: (actionId: string, alwaysAllow: boolean) => Promise<ActionExecutionResult>;
   onRejectAction: (actionId: string) => Promise<ActionExecutionResult>;
 }
@@ -32,6 +35,7 @@ export interface ChatFeedController {
   element: HTMLElement;
   setMessages: (messages: MessageRecord[]) => void;
   appendMessage: (message: MessageRecord, imageDataUrl?: string | null) => HTMLElement;
+  appendFailedSummary: (failure: FailedSummary) => void;
   appendActionCard: (action: PendingActionPayload) => void;
   appendAutoActionNotice: (result: ActionExecutionResult) => void;
   appendPendingUserMessage: (
@@ -73,6 +77,8 @@ function makeSnippet(text: string): string {
 export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController {
   const feed = document.createElement("main");
   feed.className = "chat-feed";
+  feed.tabIndex = 0;
+  feed.setAttribute("aria-label", "Conversation");
   feed.setAttribute("aria-live", "polite");
 
   const inner = document.createElement("div");
@@ -85,7 +91,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
   typingRow.className = "typing-indicator is-hidden";
   const typingLabel = document.createElement("span");
   typingLabel.className = "typing-label";
-  typingLabel.textContent = "Claudia sedang mengetik";
+  typingLabel.textContent = "Claudia is typing";
   const typingDots = document.createElement("span");
   typingDots.className = "typing-dots";
   typingDots.setAttribute("aria-hidden", "true");
@@ -98,10 +104,35 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
   inner.append(messagesList, typingRow, errorBanner);
   feed.append(inner);
 
+  const reading = document.createElement("div");
+  reading.className = "reading";
+  const latest = document.createElement("button");
+  latest.className = "icon-btn latest";
+  latest.setAttribute("aria-label", "Jump to latest message");
+  latest.innerHTML = icon("send");
+  latest.hidden = true;
+  reading.append(feed, latest);
+  let follow = true;
+  feed.addEventListener("scroll", () => {
+    follow = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 32;
+    latest.hidden = follow;
+  }, { passive: true });
+  latest.onclick = () => {
+    follow = true;
+    scrollToBottom(false);
+  };
+  new ResizeObserver(() => {
+    if (follow) scrollToBottom(false);
+  }).observe(feed);
+
   let pendingScrollFrame: number | null = null;
   let pendingSmoothScroll = false;
 
   const scrollToBottom = (smooth = true) => {
+    if (!follow && smooth) {
+      latest.hidden = false;
+      return;
+    }
     if (smooth) {
       pendingSmoothScroll = true;
     }
@@ -114,7 +145,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       pendingSmoothScroll = false;
       feed.scrollTo({
         top: feed.scrollHeight,
-        behavior: useSmooth ? "smooth" : "auto",
+        behavior: useSmooth && !matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto",
       });
     });
   };
@@ -193,11 +224,15 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
 
     item.append(bubble);
 
+    if (message.id.startsWith("welcome-")) {
+      item.classList.add("welcome");
+      bubble.insertAdjacentHTML("afterbegin", icon("stars"));
+    }
     if (allowReply && message.id) {
       const replyBtn = document.createElement("button");
       replyBtn.type = "button";
       replyBtn.className = "message-reply-btn";
-      replyBtn.textContent = "Reply";
+      replyBtn.innerHTML = icon("reply");
       replyBtn.title = "Reply to this message";
       replyBtn.setAttribute("aria-label", `Reply to ${senderLabel}`);
       replyBtn.addEventListener("click", () => {
@@ -220,50 +255,18 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
     group.dataset.role = isClaudia ? "assistant" : "user";
     group.dataset.minuteKey = getMinuteKey(createdAt);
 
-    if (isClaudia) {
-      const avatar = document.createElement("img");
-      avatar.className = "message-avatar";
-      avatar.src = "/avatar/claudia.jpg";
-      avatar.alt = "Claudia";
-      avatar.decoding = "async";
-      avatar.addEventListener("error", () => {
-        avatar.classList.add("is-hidden");
-      });
-      group.append(avatar);
-    }
-
     const body = document.createElement("div");
     body.className = "message-group-body";
-
-    const header = document.createElement("div");
-    header.className = "message-group-header";
-
-    if (isClaudia) {
-      const sender = document.createElement("span");
-      sender.className = "message-group-sender";
-      sender.textContent = "Claudia";
-
-      const dot = document.createElement("span");
-      dot.className = "message-group-time";
-      dot.textContent = "·";
-      dot.setAttribute("aria-hidden", "true");
-
-      const time = document.createElement("span");
-      time.className = "message-group-time";
-      time.textContent = formatEpochTime(createdAt);
-
-      header.append(sender, dot, time);
-    } else {
-      const time = document.createElement("span");
-      time.className = "message-group-time";
-      time.textContent = formatEpochTime(createdAt);
-      header.append(time);
-    }
+    const header = document.createElement("time");
+    header.className = "message-group-time";
+    header.title = new Date(createdAt).toLocaleString();
+    header.textContent = formatEpochTime(createdAt);
+    group.setAttribute("aria-label", isClaudia ? "Claudia" : "You");
 
     const bubbles = document.createElement("div");
     bubbles.className = "message-group-bubbles";
 
-    body.append(header, bubbles);
+    body.append(bubbles, header);
     group.append(body);
     return group;
   };
@@ -285,14 +288,21 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
     ) {
       targetGroup = lastGroup;
     } else {
+      const date = new Date(message.created_at);
+      const day = date.toDateString();
       targetGroup = createGroupElement(roleKey, message.created_at);
+      let previous = lastGroup;
+      while (previous && !previous.dataset.day) previous = previous.previousElementSibling as HTMLElement | null;
+      targetGroup.dataset.day = day;
+      if (previous?.dataset.day !== day) {
+        targetGroup.dataset.date = day === new Date().toDateString() ? "Today"
+          : date.toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
+      }
       messagesList.append(targetGroup);
     }
 
     const bubblesContainer = targetGroup.querySelector<HTMLElement>(".message-group-bubbles");
     const item = buildBubbleItem(message, allowReply, imageDataUrl);
-    bubblesContainer?.append(item);
-
     if (message.role !== "user" && message.sticker) {
       const stickerEl = buildStickerElement(message.sticker);
       if (stickerEl) {
@@ -300,6 +310,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       }
     }
 
+    bubblesContainer?.append(item);
     return item;
   };
 
@@ -364,8 +375,9 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
   };
 
   return {
-    element: feed,
+    element: reading,
     setMessages(messages: MessageRecord[]) {
+      follow = true;
       messagesList.replaceChildren();
       for (const msg of messages) {
         const allowReply = !msg.id.startsWith("welcome-");
@@ -376,8 +388,40 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
     appendMessage(message: MessageRecord, imageDataUrl?: string | null) {
       const allowReply = !message.id.startsWith("welcome-");
       const item = appendToGroupedFeed(message, allowReply, imageDataUrl);
+      item.classList.add("arrive");
       scrollToBottom(true);
       return item;
+    },
+    appendFailedSummary(failure) {
+      const card = document.createElement("div");
+      card.className = "action-card failed-answer";
+      const status = document.createElement("p");
+      status.className = "action-card-reason";
+      status.textContent = `Could not finish the answer. ${failure.error}`;
+      const details = document.createElement("details");
+      const label = document.createElement("summary");
+      label.textContent = "View tool result";
+      const output = document.createElement("div");
+      output.className = "tool-output";
+      output.textContent = failure.output;
+      details.append(label, output);
+      const retry = document.createElement("button");
+      retry.className = "pill-btn pill-btn-accent";
+      retry.textContent = "Retry answer only";
+      retry.onclick = async () => {
+        retry.disabled = true;
+        retry.textContent = "Generating answer...";
+        try {
+          await callbacks.onResumeRead(failure.id);
+          card.remove();
+        } catch (err) {
+          status.textContent = String(err);
+          retry.remove();
+        }
+      };
+      card.append(status, details, retry);
+      messagesList.append(card);
+      scrollToBottom(true);
     },
     appendActionCard(action: PendingActionPayload) {
       const card = document.createElement("div");
@@ -399,7 +443,9 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
 
       const reason = document.createElement("p");
       reason.className = "action-card-reason";
-      reason.textContent = action.reason;
+      reason.textContent = action.sends_to_provider
+        ? `${action.reason} The result will be sent to the active AI provider.`
+        : action.reason;
 
       const footer = document.createElement("div");
       footer.className = "action-card-actions";
@@ -407,7 +453,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       const allowBtn = document.createElement("button");
       allowBtn.type = "button";
       allowBtn.className = "pill-btn pill-btn-accent";
-      allowBtn.textContent = "Allow";
+      allowBtn.textContent = "Allow once";
 
       const alwaysAllowBtn = document.createElement("button");
       alwaysAllowBtn.type = "button";
@@ -427,11 +473,20 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       const handleDecision = async (approved: boolean, alwaysAllow: boolean) => {
         if (settled) return;
         settled = true;
+        persistent.hidden = true;
         allowBtn.disabled = true;
         alwaysAllowBtn.disabled = true;
         rejectBtn.disabled = true;
 
         try {
+          if (approved && action.sends_to_provider) {
+            statusText.textContent = "Generating answer...";
+            statusText.classList.remove("is-hidden");
+            await callbacks.onResumeRead(action.id, alwaysAllow);
+            footer.replaceChildren(statusText);
+            statusText.textContent = alwaysAllow ? "Always Allowed" : "Allowed";
+            return;
+          }
           const result = approved
             ? await callbacks.onConfirmAction(action.id, alwaysAllow)
             : await callbacks.onRejectAction(action.id);
@@ -476,7 +531,14 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         void handleDecision(false, false);
       });
 
-      footer.append(allowBtn, alwaysAllowBtn, rejectBtn, statusText);
+      const persistent = document.createElement("details");
+      persistent.className = "persistent-access";
+      const summary = document.createElement("summary");
+      summary.textContent = "Always allow this action type…";
+      const explanation = document.createElement("p");
+      explanation.textContent = "Future requests of this type will run without asking again.";
+      persistent.append(summary, explanation, alwaysAllowBtn);
+      footer.append(rejectBtn, allowBtn, persistent, statusText);
       card.append(top, reason, footer);
 
       messagesList.append(card);
@@ -513,6 +575,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         created_at: Date.now(),
       };
       const item = appendToGroupedFeed(pending, false, attachments?.imageDataUrl);
+      follow = true;
       item.classList.add("is-pending");
       scrollToBottom(true);
       return item;
@@ -557,7 +620,8 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         pendingScrollFrame = null;
         pendingSmoothScroll = false;
       }
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      follow = false;
+      target.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
       target.classList.remove("is-search-highlight");
       void target.offsetWidth;
       target.classList.add("is-search-highlight");

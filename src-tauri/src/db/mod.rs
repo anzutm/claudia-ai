@@ -62,7 +62,56 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), String> {
 
     ensure_message_extra_columns(conn)?;
     ensure_session_extra_columns(conn)?;
-    ensure_messages_fts(conn)
+    ensure_messages_fts(conn)?;
+    ensure_memories_fts(conn).map_err(|err| format!("Failed to migrate memory search index: {err}"))
+}
+
+fn ensure_memories_fts(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let existed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'memories_fts')",
+        [],
+        |row| row.get(0),
+    )?;
+    // The public ID is a UUID. Use SQLite's integer rowid for the FTS link.
+    tx.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_memories_category ON memories (category);
+        CREATE INDEX IF NOT EXISTS idx_memories_priority
+            ON memories (importance DESC, updated_at DESC);
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+            content, category, content='memories', content_rowid='rowid',
+            tokenize='unicode61', prefix='2 3'
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_memories_fts_ai AFTER INSERT ON memories BEGIN
+            INSERT INTO memories_fts(rowid, content, category)
+            VALUES (new.rowid, new.content, new.category);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_memories_fts_ad AFTER DELETE ON memories BEGIN
+            INSERT INTO memories_fts(memories_fts, rowid, content, category)
+            VALUES ('delete', old.rowid, old.content, old.category);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_memories_fts_au AFTER UPDATE ON memories
+        WHEN old.rowid <> new.rowid OR old.content <> new.content OR old.category <> new.category
+        BEGIN
+            INSERT INTO memories_fts(memories_fts, rowid, content, category)
+            VALUES ('delete', old.rowid, old.content, old.category);
+            INSERT INTO memories_fts(rowid, content, category)
+            VALUES (new.rowid, new.content, new.category);
+        END;
+    ",
+    )?;
+    if !existed {
+        tx.execute(
+            "INSERT INTO memories_fts(memories_fts) VALUES('rebuild')",
+            [],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO memories_fts(memories_fts, rank) VALUES('secure-delete', 1)",
+        [],
+    )?;
+    tx.commit()
 }
 
 fn ensure_session_extra_columns(conn: &Connection) -> Result<(), String> {
@@ -241,6 +290,34 @@ pub fn init_database() -> Result<DbState, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_fts_sync_triggers() {
+        use queries::{
+            delete_memory_by_id, insert_memory, search_relevant_memories, update_memory,
+        };
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (id TEXT PRIMARY KEY, category TEXT, content TEXT,
+                                    importance INTEGER, created_at INTEGER, updated_at INTEGER);
+             INSERT INTO memories VALUES ('legacy-uuid', 'project', 'Hyprland layout', 3, 1, 1);",
+        )
+        .unwrap();
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+        let find = |query| search_relevant_memories(&conn, query, 8).unwrap();
+        assert_eq!(find("Hyprl")[0].id, "legacy-uuid");
+        let item = insert_memory(&conn, "project", "Wayland overlay", 3).unwrap();
+        assert_eq!(find("\"Wayl*\":")[0].id, item.id);
+        assert_eq!(find("aylan")[0].id, item.id); // LIKE fallback
+        assert!(find("what and the").is_empty());
+        update_memory(&conn, &item.id, "habit", "Sway workspace", 4).unwrap();
+        assert!(find("Wayland").is_empty());
+        assert_eq!(find("Sway")[0].category, "habit");
+        delete_memory_by_id(&conn, &item.id).unwrap();
+        assert!(find("Sway").is_empty());
+        assert_eq!(find("Hyprland").len(), 1);
+    }
 
     #[test]
     fn migrates_legacy_messages_table_without_losing_rows() {

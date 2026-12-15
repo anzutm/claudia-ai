@@ -1,3 +1,4 @@
+use super::read_turn::{append_output, FailedSummary, ReadTurn, ReadTurns};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
@@ -11,7 +12,7 @@ use crate::config::{AppConfig, ConfigState};
 use crate::context::{format_context_for_prompt, read_live_media_and_timer_line, AmbientContextCache};
 use crate::db::queries::{
     create_session, delete_message_by_id, get_active_session, get_session_summary,
-    insert_assistant_bubbles_batch, insert_message, list_all_memories,
+    insert_assistant_bubbles_batch, insert_message,
     load_messages_including_target, load_recent_messages, search_messages_in_session,
     MessageRecord, SearchMessageHit,
 };
@@ -31,6 +32,33 @@ use crate::memory::summarizer::spawn_background_rolling_summary_if_needed;
 use crate::overlay::emit_emotion_changed;
 use crate::profile::load_or_create_profile;
 use crate::secrets::resolve_openai_api_key;
+
+// Keep room for the provider's 1024-token reply and ChatML framing. Byte
+// estimates only prune optional history; the current message and attachments stay intact.
+fn trim_qwen_history(system_prompt: &str, messages: &mut Vec<LlmMessage>) {
+    fn estimate(text: &str) -> usize {
+        text.len().div_ceil(3)
+    }
+    fn message_cost(message: &LlmMessage) -> usize {
+        12 + estimate(&message.content)
+            + message.extra_context.as_deref().map_or(0, estimate)
+            + message.reply_to_snippet.as_deref().map_or(0, estimate)
+    }
+    let Some((current, history)) = messages.split_last() else {
+        return;
+    };
+    let mut remaining = 2944usize.saturating_sub(estimate(system_prompt) + message_cost(current));
+    let keep = history.iter().rev().take_while(|message| {
+        let cost = message_cost(message);
+        if cost > remaining {
+            return false;
+        }
+        remaining -= cost;
+        true
+    }).count();
+    let drop_count = history.len() - keep;
+    messages.drain(..drop_count);
+}
 
 pub const EVENT_STREAM_BUBBLE: &str = "claudia://stream-bubble";
 pub const EVENT_TOOL_STATUS: &str = "claudia://tool-status";
@@ -72,6 +100,7 @@ pub struct SendMessagePayload {
     pub user_message: MessageRecord,
     pub assistant_messages: Vec<MessageRecord>,
     pub emotion: String,
+    pub failed_summary: Option<FailedSummary>,
     pub pending_action: Option<PendingActionPayload>,
     pub auto_executed_action: Option<ActionExecutionResult>,
     pub ambient_preview: Option<AmbientContextPreview>,
@@ -134,6 +163,7 @@ pub async fn send_message(
     source: Option<String>,
     config_state: State<'_, ConfigState>,
     db: State<'_, DbState>,
+    turns: State<'_, ReadTurns>,
     action_store: State<'_, PendingActionStore>,
     extraction_state: State<'_, MemoryExtractionState>,
     ollama_manager: State<'_, OllamaProcessManager>,
@@ -175,17 +205,17 @@ pub async fn send_message(
     };
     let context_cfg = cfg.context.clone();
     let memory_cfg = cfg.memory.clone();
-    let should_collect_ambient = include_ambient_context.unwrap_or(context_cfg.enabled);
-    let (ambient_block, ambient_preview) = if should_collect_ambient && context_cfg.enabled {
-        let snapshot = context_cache.get_or_collect(&context_cfg, false).await;
-        let block = format_context_for_prompt(&snapshot);
-        let preview = summarize_snapshot(true, snapshot);
-        (block, Some(preview))
-    } else {
-        (None, None)
-    };
-
-    let live_line = read_live_media_and_timer_line().await;
+    let (ambient_block, ambient_preview, live_line) =
+        if context_allowed(context_cfg.enabled, include_ambient_context) {
+            let (snapshot, live) = tokio::join!(
+                context_cache.get_or_collect(&context_cfg, false),
+                read_live_media_and_timer_line(context_cfg.include_mpris),
+            );
+            let block = format_context_for_prompt(&snapshot);
+            (block, Some(summarize_snapshot(true, snapshot)), live)
+        } else {
+            (None, None, None)
+        };
 
     let stored_content = if trimmed.is_empty() {
         "[Lampiran]".to_string()
@@ -232,8 +262,12 @@ pub async fn send_message(
             .collect();
 
         let memories = if memory_cfg.enabled {
-            let all_memories = list_all_memories(&conn).unwrap_or_default();
-            select_relevant_memories(&all_memories, &stored_content, effective_memory_limit)
+            let quoted = mapped
+                .last()
+                .and_then(|m| m.reply_to_snippet.as_deref())
+                .unwrap_or("");
+            let query = format!("{trimmed} {quoted}");
+            select_relevant_memories(&conn, &query, effective_memory_limit).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -249,25 +283,26 @@ pub async fn send_message(
         (session.id, saved_user, mapped, memories, summary)
     };
 
+    let assemble = |live: Option<&str>, ambient: Option<&str>| {
+        let mut parts = vec![build_dynamic_turn_context(
+            &injected_memories,
+            session_summary.as_deref(),
+            live,
+        )];
+        if let Some(block) = ambient {
+            parts.push(block.to_owned());
+        }
+        if let Some(clip) = &clean_clipboard {
+            parts.push(format!("[Clipboard Terlampir]\n{}", clip));
+        }
+        parts.join("\n\n")
+    };
     if let Some(last_msg) = llm_messages.last_mut() {
         if trimmed.is_empty() {
             last_msg.content = "Coba lihat lampiran ini.".to_string();
         }
 
-        let mut extra_parts = vec![build_dynamic_turn_context(
-            &injected_memories,
-            session_summary.as_deref(),
-            live_line.as_deref(),
-        )];
-        if let Some(ambient) = ambient_block {
-            extra_parts.push(ambient);
-        }
-        if let Some(clip) = clean_clipboard {
-            extra_parts.push(format!("[Clipboard Terlampir]\n{}", clip));
-        }
-        if !extra_parts.is_empty() {
-            last_msg.extra_context = Some(extra_parts.join("\n\n"));
-        }
+        last_msg.extra_context = Some(assemble(live_line.as_deref(), ambient_block.as_deref()));
 
         if let Some(img) = image {
             last_msg.image = Some(LlmImageAttachment {
@@ -279,8 +314,15 @@ pub async fn send_message(
 
     let profile = load_or_create_profile();
 
-    let mut request = LlmRequest {
-        system_prompt: build_claudia_system_prompt(&profile),
+    let system_prompt = build_claudia_system_prompt(&profile);
+    if is_local_ollama
+        && cfg.openai_compat.model.trim().eq_ignore_ascii_case("qwen2.5:3b")
+    {
+        trim_qwen_history(&system_prompt, &mut llm_messages);
+    }
+
+    let request = LlmRequest {
+        system_prompt,
         messages: llm_messages,
         temperature: llm_config.temperature,
     };
@@ -313,6 +355,7 @@ pub async fn send_message(
         }
     };
 
+    let mut failed_summary = None;
     let mut pending_action = None;
     let mut auto_executed_action = None;
 
@@ -320,9 +363,17 @@ pub async fn send_message(
         match validate_tool_request(&req, &cfg.actions) {
             Ok(validated) => {
                 if is_read_synthesis_tool(&validated) {
-                    if cfg.actions.auto_allow_read_tools
-                        || cfg.actions.is_always_allowed(validated.action_type())
-                    {
+                    let fallback_context = (live_line.is_some() || ambient_block.is_some())
+                        .then(|| assemble(None, None));
+                    let mut turn = ReadTurn::new(&session_id, request, &cfg, fallback_context);
+                    turn.request.messages.push(LlmMessage {
+                        role: MessageRole::Assistant,
+                        content: reply.bubbles.join("\n"),
+                        reply_to_snippet: None,
+                        extra_context: None,
+                        image: None,
+                    });
+                    if can_auto_read(&validated, &cfg.actions) {
                         let _ = app.emit_to(
                             stream_target,
                             EVENT_TOOL_STATUS,
@@ -338,34 +389,14 @@ pub async fn send_message(
                             Err(err_msg) => format!("[Tool Gagal: {}]", err_msg),
                         };
 
-                        let turn1_summary = if reply.bubbles.is_empty() {
-                            "...".to_string()
-                        } else {
-                            reply.bubbles.join("\n")
-                        };
-
-                        request.messages.push(LlmMessage {
-                            role: MessageRole::Assistant,
-                            content: turn1_summary,
-                            reply_to_snippet: None,
-                            extra_context: None,
-                            image: None,
-                        });
-                        request.messages.push(LlmMessage {
-                            role: MessageRole::User,
-                            content: format!(
-                                "[Hasil Tool: {}]\n{}\n\nJawab permintaan {} berdasarkan hasil tool di atas secara ringkas dan natural ala chat LINE. WAJIB isi \"tool_request\": null.",
-                                tool_name, tool_output, profile.call_name
-                            ),
-                            reply_to_snippet: None,
-                            extra_context: None,
-                            image: None,
-                        });
-
+                        if !config_state.snapshot().is_ok_and(|current| current.context.enabled) {
+                            turn.strip_desktop_context();
+                        }
+                        append_output(&mut turn.request, tool_name, &tool_output);
                         let mut synthesized = match run_llm_turn(
                             &cfg,
                             is_local_ollama,
-                            &request,
+                            &turn.request,
                             clean_stream_id.as_deref(),
                             stream_target,
                             &app,
@@ -374,16 +405,27 @@ pub async fn send_message(
                         {
                             Ok(res) => res,
                             Err(err) => {
-                                if let Ok(conn) = db.0.lock() {
-                                    let _ = delete_message_by_id(&conn, &user_message.id);
+                                failed_summary = Some(turns.failed(
+                                    turn,
+                                    tool_output,
+                                    err.to_user_message(),
+                                ));
+                                ClaudiaReply {
+                                    emotion: crate::llm::Emotion::Neutral,
+                                    bubbles: Vec::new(),
+                                    sticker: None,
+                                    tool_request: None,
                                 }
-                                return Err(err.to_user_message());
                             }
                         };
                         synthesized.tool_request = None;
                         reply = synthesized;
                     } else {
                         pending_action = action_store.try_enqueue(&req, &cfg.actions);
+                        if let Some(action) = &mut pending_action {
+                            action.sends_to_provider = true;
+                            turns.save(action.id.clone(), turn);
+                        }
                     }
                 } else if cfg.actions.is_always_allowed(validated.action_type()) {
                     let _ = app.emit_to(
@@ -459,6 +501,7 @@ pub async fn send_message(
         user_message,
         assistant_messages,
         emotion: emotion_str.clone(),
+        failed_summary,
         pending_action,
         auto_executed_action,
         ambient_preview,
@@ -470,6 +513,15 @@ pub async fn send_message(
     }
 
     Ok(payload)
+}
+
+fn context_allowed(enabled: bool, requested: Option<bool>) -> bool {
+    enabled && requested.unwrap_or(true)
+}
+
+fn can_auto_read(action: &ValidatedAction, cfg: &crate::config::ActionsConfig) -> bool {
+    cfg.is_always_allowed(action.action_type())
+        || (cfg.auto_allow_read_tools && !matches!(action, ValidatedAction::ReadClipboard))
 }
 
 fn is_read_synthesis_tool(action: &ValidatedAction) -> bool {
@@ -495,7 +547,7 @@ fn tool_status_label(action: &ValidatedAction) -> &'static str {
     }
 }
 
-async fn run_llm_turn(
+pub(super) async fn run_llm_turn(
     cfg: &AppConfig,
     is_local_ollama: bool,
     request: &LlmRequest,
@@ -592,4 +644,49 @@ pub fn load_chat_history_including(
         messages,
         welcome_message: build_welcome_greeting(&profile),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen_history_pruning_preserves_latest_turn_and_recent_history() {
+        let message = |content: String| LlmMessage {
+            role: MessageRole::User,
+            content,
+            reply_to_snippet: None,
+            extra_context: None,
+            image: None,
+        };
+        let mut current = message("Current question".into());
+        current.extra_context = Some("Attached context".into());
+        let mut messages = vec![message("old ".repeat(3000)), message("recent".into()), current];
+        trim_qwen_history(&"system ".repeat(600), &mut messages);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "recent");
+        assert_eq!(messages[1].content, "Current question");
+        assert_eq!(messages[1].extra_context.as_deref(), Some("Attached context"));
+    }
+
+
+    #[test]
+    fn context_respects_global_and_per_message_opt_out() {
+        assert!(!context_allowed(false, None));
+        assert!(!context_allowed(false, Some(true)));
+        assert!(!context_allowed(true, Some(false)));
+        assert!(context_allowed(true, None));
+    }
+
+    #[test]
+    fn clipboard_needs_its_own_permission() {
+        let mut cfg = crate::config::ActionsConfig::default();
+        let search = ValidatedAction::WebSearch { query: "test".into() };
+        assert!(can_auto_read(&search, &cfg));
+        assert!(!can_auto_read(&ValidatedAction::ReadClipboard, &cfg));
+        cfg.auto_allow_read_tools = false;
+        cfg.always_allowed_actions.push("read_clipboard".into());
+        assert!(can_auto_read(&ValidatedAction::ReadClipboard, &cfg));
+        assert!(!can_auto_read(&search, &cfg));
+    }
 }

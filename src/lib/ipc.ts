@@ -135,6 +135,7 @@ export interface ChatHistoryPayload {
 }
 
 export interface PendingActionPayload {
+  sends_to_provider: boolean;
   id: string;
   action: string;
   label: string;
@@ -161,7 +162,20 @@ export interface DirectControlStatus {
   status_text: string;
 }
 
+export interface FailedSummary {
+  id: string;
+  output: string;
+  error: string;
+}
+
+export async function resumeReadTurn(id: string, alwaysAllow?: boolean) {
+  return invoke<{ messages: MessageRecord[]; failed_summary: FailedSummary | null }>(
+    "resume_read_turn", { id, alwaysAllow: alwaysAllow ?? null },
+  );
+}
+
 export interface SendMessagePayload {
+  failed_summary: FailedSummary | null;
   session_id: string;
   user_message: MessageRecord;
   assistant_messages: MessageRecord[];
@@ -558,6 +572,10 @@ export async function setResourceGuardMode(
   mode: "auto" | "manual_on" | "manual_off",
 ): Promise<ResourceGuardSnapshot> {
   return invoke<ResourceGuardSnapshot>("set_resource_guard_mode", { mode });
+}
+
+export async function setContextEnabled(enabled: boolean): Promise<void> {
+  return invoke<void>("set_context_enabled", { enabled });
 }
 
 export async function setDynamicTint(enabled: boolean): Promise<AppConfig> {

@@ -1,3 +1,4 @@
+import { bindPopup, icon } from "./ambang";
 import type {
   FocusSnapshot,
   OverlayStateSnapshot,
@@ -5,6 +6,9 @@ import type {
 } from "../lib/ipc";
 
 export interface HeaderActions {
+  onToggleContext: () => void;
+  onOpenProvider: () => void;
+  onToggleTint: () => void;
   onToggleSidebar: () => void;
   onOpenSearch: () => void;
   onOpenMemory: () => void;
@@ -19,6 +23,10 @@ export interface HeaderActions {
 
 export interface HeaderController {
   element: HTMLElement;
+  settings: HTMLElement;
+  setContext: (enabled: boolean) => void;
+  setTint: (enabled: boolean) => void;
+  setModel: (model: string) => void;
   setApiKeyConfigured: (configured: boolean) => void;
   setOverlayState: (state: OverlayStateSnapshot) => void;
   setResourceGuardState: (state: ResourceGuardSnapshot) => void;
@@ -74,16 +82,14 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
   const sidebarToggleBtn = createActionButton(
     "Toggle sidebar",
     "Toggle sidebar",
-    `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-      <path d="M3 5h12M3 9h12M3 13h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-    </svg>`,
+    icon("sidebar"),
     () => actionsConfig.onToggleSidebar(),
     "sidebar-toggle-btn",
   );
 
   const title = document.createElement("h2");
   title.className = "chat-header-title";
-  title.textContent = "Chat";
+  title.innerHTML = "Claudia" + icon("stars");
   title.setAttribute("data-tauri-drag-region", "");
 
   left.append(sidebarToggleBtn, title);
@@ -156,7 +162,7 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
   const focusBadge = document.createElement("span");
   focusBadge.className = "focus-timer-badge is-hidden";
   focusBadge.setAttribute("aria-hidden", "true");
-  focusBtn.append(focusBadge);
+  left.append(focusBadge);
 
   const resetBtn = createActionButton(
     "Start new chat",
@@ -192,27 +198,78 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
     () => actionsConfig.onHide(),
   );
 
-  actions.append(
-    searchBtn,
-    memoryBtn,
-    soundBtn,
-    overlayBtn,
-    guardBtn,
-    focusBtn,
-    resetBtn,
-    keyBtn,
-    hideBtn,
-  );
-  header.append(left, actions);
+  const context = createActionButton("Desktop context", "Desktop context", icon("monitor"),
+    actionsConfig.onToggleContext, "context-indicator");
+  const more = createActionButton("More options", "More options", icon("more"), () => {}, "more-btn");
+  const menu = document.createElement("div");
+  menu.className = "popup options";
+  bindPopup(more, menu);
+
+  const settings = document.createElement("div");
+  settings.className = "modal-backdrop is-hidden";
+  settings.innerHTML = `<section class="modal-card settings" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="modal-head"><h2 class="modal-title">Settings</h2>
+      <button class="icon-btn" aria-label="Close settings">${icon("close")}</button>
+    </div>
+  </section>`;
+  const card = settings.querySelector("section")!;
+  const closeSettings = () => settings.classList.add("is-hidden");
+  card.querySelector("button")!.onclick = closeSettings;
+  settings.addEventListener("click", e => { if (e.target === settings) closeSettings(); });
+  const preferences = createActionButton("Settings", "Settings", icon("settings"), () => {
+    settings.classList.remove("is-hidden");
+  });
+  const provider = createActionButton("Provider and model", "Provider and model", icon("model"),
+    actionsConfig.onOpenProvider);
+  const tint = createActionButton("Ambient tint", "Ambient tint", icon("stars"), actionsConfig.onToggleTint);
+  const contextSetting = createActionButton("Desktop context", "Desktop context", icon("monitor"), actionsConfig.onToggleContext);
+  const addRow = (parent: HTMLElement, btn: HTMLButtonElement, label: string) => {
+    const row = document.createElement("div");
+    row.className = "option-row";
+    const text = document.createElement("span");
+    text.textContent = label;
+    btn.append(text);
+    row.append(btn);
+    parent.append(row);
+    return row;
+  };
+  addRow(menu, resetBtn, "New chat");
+  addRow(menu, memoryBtn, "Memory inspector");
+  addRow(menu, preferences, "Settings");
+  const model = document.createElement("small");
+  addRow(card, provider, "Provider & model");
+  provider.append(model);
+  addRow(card, keyBtn, "Gemini API key");
+  addRow(card, contextSetting, "Desktop context");
+  addRow(card, tint, "Ambient tint");
+  addRow(card, soundBtn, "Notification sound");
+  addRow(card, overlayBtn, "Floating Peek");
+  addRow(card, focusBtn, "Focus mode");
+  addRow(card, guardBtn, "Gaming mode");
+  const hint = document.createElement("p");
+  hint.className = "modal-helper";
+  hint.textContent = "Shift + click for indefinite focus or to disable automatic gaming mode.";
+  card.append(hint);
+  actions.append(context, searchBtn, more, hideBtn);
+  header.append(left, actions, menu);
 
   return {
     element: header,
+    settings,
+    setModel(value) { model.textContent = value; },
+    setContext(enabled) {
+      context.title = enabled ? "Desktop context on" : "Desktop context off";
+      for (const btn of [context, contextSetting]) btn.setAttribute("aria-pressed", String(enabled));
+    },
+    setTint(enabled) { tint.setAttribute("aria-pressed", String(enabled)); },
     setApiKeyConfigured(configured: boolean) {
       keyDot.classList.toggle("is-hidden", configured);
+      more.classList.toggle("needs-key", !configured);
     },
     setOverlayState(state: OverlayStateSnapshot) {
       overlayBtn.classList.toggle("is-overlay-active", state.enabled);
       overlayBtn.setAttribute("aria-pressed", String(state.enabled));
+      overlayBtn.dataset.status = !state.enabled ? "Off" : state.suppressed_by_guard ? "Paused" : "On";
       if (!state.enabled) {
         overlayBtn.title = "Peek Mode: Off (click to enable floating companion)";
       } else if (state.suppressed_by_guard) {
@@ -225,6 +282,7 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
       guardBtn.classList.toggle("is-guard-active", state.active);
       guardBtn.classList.toggle("is-guard-off", state.mode === "manual_off");
       guardBtn.setAttribute("aria-pressed", String(state.active));
+      guardBtn.dataset.status = state.active ? "Active" : state.mode === "manual_off" ? "Off" : "Auto";
 
       if (state.mode === "manual_off") {
         guardBtn.title = "Gaming Mode: Disabled manually — click to restore Auto";
@@ -253,13 +311,13 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
         focusBadge.classList.remove("is-hidden");
         focusBtn.title = `Focus Mode active (~${mins}m left) — click to disable`;
       } else {
-        focusBadge.classList.add("is-hidden");
-        focusBadge.textContent = "";
+        focusBadge.classList.remove("is-hidden");
+        focusBadge.textContent = "Focus";
         focusBtn.title = "Focus Mode active — click to disable";
       }
     },
     setSoundMuted(muted: boolean) {
-      soundBtn.innerHTML = muted ? SOUND_MUTED_ICON : SOUND_ON_ICON;
+      soundBtn.querySelector("svg")!.outerHTML = muted ? SOUND_MUTED_ICON : SOUND_ON_ICON;
       soundBtn.classList.toggle("is-sound-muted", muted);
       soundBtn.setAttribute("aria-pressed", String(!muted));
       soundBtn.title = muted

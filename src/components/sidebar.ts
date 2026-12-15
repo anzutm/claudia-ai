@@ -1,9 +1,15 @@
+import { createPortrait, icon } from "./ambang";
 import type { AmbientContextPreview, ResourceGuardSnapshot } from "../lib/ipc";
 import { normalizeEmotion } from "../lib/theme-engine";
 
 export interface SidebarCallbacks {
+  onClose: () => void;
+  onOpenMemory: () => void;
+  onOpenSearch: () => void;
+  onOpenSettings: () => void;
+  onContextChanged: (enabled: boolean) => void;
   onRefreshContext: () => void;
-  onToggleContext: (enabled: boolean) => void;
+  onToggleContext: (enabled: boolean) => Promise<void>;
   onOpenProvider: () => void;
   onToggleDynamicTint: (enabled: boolean) => void;
 }
@@ -14,6 +20,7 @@ export interface SidebarController {
   setResourceGuardState: (state: ResourceGuardSnapshot) => void;
   setDynamicTintEnabled: (enabled: boolean) => void;
   setModelName: (model: string, tooltip?: string) => void;
+  toggleContext: () => void;
   isContextEnabled: () => boolean;
   setContextEnabled: (enabled: boolean) => void;
   setContextLoading: (loading: boolean) => void;
@@ -34,24 +41,13 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   avatarFrame.className = "sidebar-avatar-frame";
   avatarFrame.setAttribute("data-tauri-drag-region", "");
 
-  const avatarImg = document.createElement("img");
-  avatarImg.className = "sidebar-avatar-img";
-  avatarImg.src = "/avatar/claudia.jpg";
-  avatarImg.alt = "Claudia (Dia Viekone)";
-  avatarImg.decoding = "async";
-  avatarImg.setAttribute("data-tauri-drag-region", "");
-
-  const monogram = document.createElement("span");
-  monogram.className = "sidebar-avatar-monogram is-hidden";
-  monogram.textContent = "CD";
-  monogram.setAttribute("aria-hidden", "true");
-
-  avatarImg.addEventListener("error", () => {
-    avatarImg.classList.add("is-hidden");
-    monogram.classList.remove("is-hidden");
-  });
-
-  avatarFrame.append(avatarImg, monogram);
+  const setPortrait = createPortrait(avatarFrame);
+  const close = document.createElement("button");
+  close.className = "icon-btn sidebar-close";
+  close.setAttribute("aria-label", "Close sidebar");
+  close.innerHTML = icon("close");
+  close.onclick = callbacks.onClose;
+  sidebar.append(close);
 
   const nameEl = document.createElement("h1");
   nameEl.className = "sidebar-name";
@@ -219,64 +215,24 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
 
   footer.append(modelBtn, tintBtn);
 
-  sidebar.append(profile, contextSec, footer);
+  const navigation = document.createElement("nav");
+  navigation.className = "sidebar-navigation";
+  const addLink = (label: string, glyph: Parameters<typeof icon>[0], action: () => void) => {
+    const link = document.createElement("button");
+    link.innerHTML = icon(glyph);
+    link.append(label);
+    link.onclick = action;
+    navigation.append(link);
+  };
+  addLink("Search chat", "search", callbacks.onOpenSearch);
+  addLink("Memory inspector", "memory", callbacks.onOpenMemory);
+  addLink("Settings", "settings", callbacks.onOpenSettings);
+  sidebar.append(profile, navigation, contextSec, footer);
 
   let contextEnabled = true;
-  let currentEmotion = "neutral";
-  let pulseTimerId: number | null = null;
-  let avatarReqToken = 0;
-  const missingAvatarUrls = new Set<string>();
-
-  const resolveAvatarForEmotion = (emotion: string) => {
-    const candidates =
-      emotion === "neutral"
-        ? ["/avatar/claudia.jpg"]
-        : [
-            `/avatar/claudia-${emotion}.webp`,
-            `/avatar/claudia-${emotion}.png`,
-            `/avatar/claudia-${emotion}.jpg`,
-            "/avatar/claudia.jpg",
-          ];
-
-    const token = ++avatarReqToken;
-    const tryIndex = (idx: number) => {
-      if (token !== avatarReqToken || idx >= candidates.length) {
-        return;
-      }
-      const url = candidates[idx];
-      if (missingAvatarUrls.has(url)) {
-        tryIndex(idx + 1);
-        return;
-      }
-      if (avatarImg.getAttribute("src") === url) {
-        avatarImg.classList.remove("is-hidden");
-        monogram.classList.add("is-hidden");
-        return;
-      }
-      if (url === "/avatar/claudia.jpg") {
-        avatarImg.src = url;
-        return;
-      }
-
-      const probe = new Image();
-      probe.onload = () => {
-        if (token !== avatarReqToken) return;
-        avatarImg.src = url;
-        avatarImg.classList.remove("is-hidden");
-        monogram.classList.add("is-hidden");
-      };
-      probe.onerror = () => {
-        missingAvatarUrls.add(url);
-        tryIndex(idx + 1);
-      };
-      probe.src = url;
-    };
-
-    tryIndex(0);
-  };
-
   const applyContextEnabled = (enabled: boolean) => {
     contextEnabled = enabled;
+    callbacks.onContextChanged(enabled);
     contextToggle.classList.toggle("is-off", !enabled);
     contextToggle.setAttribute("aria-pressed", String(enabled));
     contextToggle.textContent = enabled ? "Current context" : "Context disabled";
@@ -285,9 +241,14 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
     refreshBtn.disabled = !enabled;
   };
 
-  contextToggle.addEventListener("click", () => {
+  contextToggle.addEventListener("click", async () => {
+    contextToggle.disabled = true;
     applyContextEnabled(!contextEnabled);
-    callbacks.onToggleContext(contextEnabled);
+    try {
+      await callbacks.onToggleContext(contextEnabled);
+    } finally {
+      contextToggle.disabled = false;
+    }
   });
 
   refreshBtn.addEventListener("click", () => {
@@ -303,22 +264,9 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
       moodBadge.textContent = `Mood: ${normalized}`;
       moodBadge.dataset.mood = normalized;
 
-      if (normalized !== currentEmotion) {
-        currentEmotion = normalized;
-        avatarFrame.classList.remove("is-mood-pulse");
-        void avatarFrame.offsetWidth;
-        avatarFrame.classList.add("is-mood-pulse");
-        if (pulseTimerId !== null) {
-          window.clearTimeout(pulseTimerId);
-        }
-        pulseTimerId = window.setTimeout(() => {
-          avatarFrame.classList.remove("is-mood-pulse");
-          pulseTimerId = null;
-        }, 340);
-      }
-
-      resolveAvatarForEmotion(normalized);
+      void setPortrait(normalized);
     },
+    toggleContext() { contextToggle.click(); },
     setResourceGuardState(state: ResourceGuardSnapshot) {
       guardBadge.classList.toggle("is-hidden", !state.active);
       if (state.active) {
@@ -351,6 +299,7 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
       refreshBtn.classList.toggle("is-loading", loading);
     },
     updateContextPreview(preview: AmbientContextPreview) {
+      if (!contextEnabled || !preview.enabled) return;
       const mpris = preview.snapshot.mpris;
       if (mpris && mpris.title) {
         mediaTitle.textContent = mpris.title;

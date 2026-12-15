@@ -2,27 +2,30 @@
   color-scheme: dark;
 
   /* Permukaan */
-  --bg-main: rgba(18, 18, 18, 0.50);
-  --bg-sidebar: rgba(24, 24, 24, 0.56);
-  --bg-card: rgba(32, 32, 32, 0.44);
-  --bubble-claudia: rgba(34, 34, 34, 0.54);
-  --bg-input: rgba(28, 28, 28, 0.54);
-  --bg-code: rgba(14, 14, 14, 0.68);
-  --bg-solid: #202020;
-  --bg-modal: rgba(24, 24, 24, 0.80);
-  --overlay: rgba(10, 10, 10, 0.56);
+  --surface-opacity: .97;
+  --bg-main: linear-gradient(165deg, rgb(24 34 46 / var(--surface-opacity)),
+    rgb(16 23 32 / var(--surface-opacity)) 56%, rgb(19 29 41 / var(--surface-opacity)));
+  --bg-sidebar: #19222e;
+  --bg-card: #202b39;
+  --bubble-claudia: #242f3c;
+  --bubble-user: #2b4a65;
+  --bg-input: #1e2a38;
+  --bg-code: #101721;
+  --bg-solid: #202d3d;
+  --bg-modal: #19212c;
+  --overlay: #060c16aa;
 
   /* Border */
-  --border-input: rgba(255, 255, 255, 0.16);
-  --border-divider: rgba(255, 255, 255, 0.10);
+  --border-input: #bddbff30;
+  --border-divider: #c0d9fc1c;
 
   /* Teks */
-  --text-primary: #ededed;
-  --text-secondary: #b4b4b4;
+  --text-primary: #eef3fb;
+  --text-secondary: #a6b5c7;
 
   /* Aksen */
-  --accent: #e5e5e5;
-  --accent-text: #171717;
+  --accent: #9bd5ff;
+  --accent-text: #13293b;
   --accent-hover: color-mix(in srgb, var(--accent) 10%, transparent);
   --accent-active: color-mix(in srgb, var(--accent) 18%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 28%, transparent);
@@ -30,13 +33,13 @@
   /* Kutipan dan kode di bubble */
   --quote-user-bg: color-mix(in srgb, var(--accent-text) 14%, transparent);
   --quote-user-border: color-mix(in srgb, var(--accent-text) 22%, transparent);
-  --quote-user-text: color-mix(in srgb, var(--accent-text) 80%, transparent);
+  --quote-user-text: #d3dfed;
   --quote-claudia-bg: rgba(20, 20, 20, 0.36);
 
   /* Status */
   --online-text: #6fe3c8;
   --online-bg: rgba(23, 48, 44, 0.85);
-  --mood-text: #f2c66d;
+  --mood-text: #ebca83;
   --mood-bg: rgba(52, 43, 24, 0.85);
   --danger: #f87171;
   --danger-bg: rgba(248, 113, 113, 0.14);
@@ -48,10 +51,10 @@
   --shadow-strong: rgba(0, 0, 0, 0.50);
 
   /* Radii & Spacing */
-  --radius-window: 14px;
+  --radius-window: 21px;
   --radius-card: 14px;
-  --radius-input: 16px;
-  --radius-bubble: 18px;
+  --radius-input: 17px;
+  --radius-bubble: 16px;
   --radius-pill: 999px;
 
   /* Fonts */
@@ -69,4 +72,52 @@
   --ambient-border-tint: var(--border-divider);
   --avatar-ring-color: var(--accent);
   --avatar-glow-color: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+
+:root { --spring: cubic-bezier(.2,.75,.28,1) }
+button { cursor:pointer; font-family:inherit }
+button:disabled { cursor:default }
+button:enabled:active { transform:scale(.97) }
+button:focus-visible, select:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+[hidden], .is-hidden { display:none !important }
+@keyframes arrive { from { opacity:0; transform:translateY(4px) } }
+.arrive { animation:arrive .18s var(--spring) }
+
+.portrait { position:relative; display:flex; align-items:center; justify-content:center; flex:none; --avatar:64px; background:none; border:0; padding:0; color:var(--mood-text); width:68px; height:68px; border-radius:12px;
+  isolation:isolate; transition:transform .18s var(--spring) }
+.portrait:hover { background:none }
+.portrait::before { position:absolute; content:""; inset:-8px; z-index:-1; pointer-events:none;
+ background:radial-gradient(ellipse at 50% 58%,#bcdcff38,transparent 71%) }
+.poses { position:absolute; bottom:2px; width:var(--avatar); height:var(--avatar); transition:transform .18s var(--spring) }
+button.portrait:hover .poses,.portrait.attentive .poses { transform:rotate(-1.5deg) scale(1.015); transform-origin:bottom center }
+.poses canvas { position:absolute; inset:0; width:100%; height:100%; opacity:0; transition:opacity .13s ease-in-out; transform-origin:bottom center }
+.poses .visible { opacity:1 }
+/* Keep the base of each pose on the sill as head angles change. */
+.poses .thinking { transform:translate(1%,2%) scale(.965) }
+.poses .smug { transform:translate(1%,1%) scale(.985) }
+.poses .annoyed { transform:translateX(-1%) scale(1.015) }
+.poses .neutral { transform:scale(1.02) }
+.sill { position:absolute; bottom:0; width:100%; height:1px; left:0;
+  background:linear-gradient(90deg,transparent,#adcfe888 10%,#e6bc72 31%,#ffdf9e 54%,#e6bc72 78%,transparent) }
+.sill::after { content:""; position:absolute; width:3px; height:3px; top:-1px; right:12px;
+  transform:rotate(45deg); background:#f8d78b }
+
+.poses { font-size:30px; line-height:var(--avatar); text-align:center; pointer-events:none }
+.sill { pointer-events:none }
+.portrait:focus-visible { outline-offset:-2px }
+.composer-send, .peek-ask-row .peek-action-btn {
+  display:flex; align-items:center; justify-content:center; flex:none;
+  width:36px; height:36px; margin:4px; padding:0; color:#13293b;
+  background:#9ad8ff; border:none; border-radius:12px;
+  box-shadow:inset 0 1px #fff6,0 2px 5px #07111f38;
+  transition:background .16s,transform .14s;
+}
+.composer-send:hover:enabled, .peek-ask-row button:hover:enabled { background:#c7e9ff }
+.composer-send:disabled, .peek-ask-row button:disabled { background:#324357; color:#adc6db; box-shadow:none }
+.composer-surface:focus-within, .peek-ask-row:focus-within {
+  border-color:#8ac8f7ab; box-shadow:0 0 0 2px #82caff16,inset 0 1px 2px #07162424;
+}
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
 }

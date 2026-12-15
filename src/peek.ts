@@ -1,6 +1,8 @@
+import { createPortrait, icon } from "./components/ambang";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  getConfig,
   getOverlayState,
   openMainFromPeek,
   runDirectMediaControl,
@@ -33,8 +35,7 @@ async function initPeek(): Promise<void> {
   let isHovered = false;
   let dismissTimerId: number | null = null;
   let pendingDismissMs = 10_000;
-  let avatarReqToken = 0;
-  const missingAvatarUrls = new Set<string>();
+  let tintEnabled = true;
 
   // Left dynamic panel (hidden in idle mode)
   const panel = document.createElement("div");
@@ -42,7 +43,12 @@ async function initPeek(): Promise<void> {
 
   // Bubble view
   const bubbleView = document.createElement("div");
-  bubbleView.className = "is-hidden";
+  bubbleView.className = "peek-response is-hidden";
+  const head = document.createElement("div");
+  head.className = "peek-head";
+  const title = document.createElement("strong");
+  const question = document.createElement("p");
+  question.className = "peek-question is-hidden";
 
   const bubbleText = document.createElement("p");
   bubbleText.className = "peek-bubble-text";
@@ -59,28 +65,34 @@ async function initPeek(): Promise<void> {
   const replyBtn = document.createElement("button");
   replyBtn.type = "button";
   replyBtn.className = "peek-action-btn peek-action-btn-primary";
-  replyBtn.textContent = "Reply";
+  replyBtn.innerHTML = icon("reply") + "Reply";
   replyBtn.title = "Reply to Claudia";
 
   const openBtn = document.createElement("button");
   openBtn.type = "button";
   openBtn.className = "peek-action-btn";
-  openBtn.textContent = "Open";
+  openBtn.innerHTML = icon("expand") + "Open chat";
   openBtn.title = "Open full chat window";
 
   const closeBubbleBtn = document.createElement("button");
   closeBubbleBtn.type = "button";
   closeBubbleBtn.className = "peek-action-btn peek-action-btn-close";
-  closeBubbleBtn.textContent = "×";
+  closeBubbleBtn.innerHTML = icon("close");
   closeBubbleBtn.title = "Dismiss";
   closeBubbleBtn.setAttribute("aria-label", "Dismiss bubble");
 
-  bubbleActions.append(replyBtn, openBtn, closeBubbleBtn);
-  bubbleView.append(bubbleText, bubbleNote, bubbleChips, bubbleActions);
+  head.append(title, openBtn, closeBubbleBtn);
+  bubbleActions.append(bubbleChips, replyBtn);
+  const transcript = document.createElement("div");
+  transcript.className = "peek-transcript";
+  transcript.tabIndex = 0;
+  transcript.append(question, bubbleText, bubbleNote);
+  bubbleView.append(transcript, bubbleActions);
+  bubbleText.setAttribute("aria-live", "polite");
 
   // Quick Ask view
   const askView = document.createElement("div");
-  askView.className = "is-hidden";
+  askView.className = "peek-ask is-hidden";
 
   const askRow = document.createElement("div");
   askRow.className = "peek-ask-row";
@@ -88,53 +100,31 @@ async function initPeek(): Promise<void> {
   const askInput = document.createElement("input");
   askInput.type = "text";
   askInput.className = "peek-ask-input";
-  askInput.placeholder = "Ask Claudia...";
+  askInput.placeholder = "Ask Claudia…";
   askInput.setAttribute("aria-label", "Ask Claudia");
 
   const sendBtn = document.createElement("button");
   sendBtn.type = "button";
   sendBtn.className = "peek-action-btn peek-action-btn-primary";
-  sendBtn.textContent = "Send";
-
-  const closeAskBtn = document.createElement("button");
-  closeAskBtn.type = "button";
-  closeAskBtn.className = "peek-action-btn peek-action-btn-close";
-  closeAskBtn.textContent = "×";
-  closeAskBtn.title = "Close Quick Ask";
-  closeAskBtn.setAttribute("aria-label", "Close Quick Ask");
+  sendBtn.innerHTML = icon("send");
+  sendBtn.setAttribute("aria-label", "Send question");
+  sendBtn.disabled = true;
 
   const askStatus = document.createElement("div");
   askStatus.className = "peek-ask-status is-hidden";
 
-  askRow.append(askInput, sendBtn, closeAskBtn);
+  askRow.append(askInput, sendBtn);
   askView.append(askRow, askStatus);
+  panel.append(head, bubbleView, askView);
 
-  panel.append(bubbleView, askView);
-
-  // Right fixed avatar pill (56x56)
   const avatarBtn = document.createElement("button");
   avatarBtn.type = "button";
-  avatarBtn.className = "peek-avatar-btn";
-  avatarBtn.title = "Click to ask Claudia · Drag to move";
-  avatarBtn.setAttribute("aria-label", "Claudia Peek Companion");
-
-  const avatarImg = document.createElement("img");
-  avatarImg.className = "peek-avatar-img";
-  avatarImg.src = "/avatar/claudia.jpg";
-  avatarImg.alt = "Claudia";
-  avatarImg.decoding = "async";
-
-  const monogram = document.createElement("span");
-  monogram.className = "peek-avatar-monogram is-hidden";
-  monogram.textContent = "CD";
-  monogram.setAttribute("aria-hidden", "true");
-
-  avatarImg.addEventListener("error", () => {
-    avatarImg.classList.add("is-hidden");
-    monogram.classList.remove("is-hidden");
+  avatarBtn.setAttribute("aria-label", "Quick Ask · Drag to move");
+  const setPortrait = createPortrait(avatarBtn);
+  askInput.addEventListener("input", () => {
+    sendBtn.disabled = isBusy || !askInput.value.trim();
+    avatarBtn.classList.toggle("attentive", !!askInput.value);
   });
-
-  avatarBtn.append(avatarImg, monogram);
   root.append(panel, avatarBtn);
 
   const clearDismissTimer = () => {
@@ -148,7 +138,7 @@ async function initPeek(): Promise<void> {
     clearDismissTimer();
     const clamped = Math.max(4, Math.min(60, secs || 10));
     pendingDismissMs = clamped * 1000;
-    if (isHovered || uiMode !== "bubble") {
+    if (isHovered || panel.contains(document.activeElement) || uiMode !== "bubble") {
       return;
     }
     dismissTimerId = window.setTimeout(() => {
@@ -159,55 +149,20 @@ async function initPeek(): Promise<void> {
     }, pendingDismissMs);
   };
 
-  const resolveAvatarForEmotion = (emotion: string) => {
-    const candidates =
-      emotion === "neutral"
-        ? ["/avatar/claudia.jpg"]
-        : [
-            `/avatar/claudia-${emotion}.webp`,
-            `/avatar/claudia-${emotion}.png`,
-            `/avatar/claudia-${emotion}.jpg`,
-            "/avatar/claudia.jpg",
-          ];
-    const token = ++avatarReqToken;
-    const tryIdx = (idx: number) => {
-      if (token !== avatarReqToken || idx >= candidates.length) return;
-      const url = candidates[idx];
-      if (missingAvatarUrls.has(url)) {
-        tryIdx(idx + 1);
-        return;
-      }
-      if (avatarImg.getAttribute("src") === url) {
-        avatarImg.classList.remove("is-hidden");
-        monogram.classList.add("is-hidden");
-        return;
-      }
-      if (url === "/avatar/claudia.jpg") {
-        avatarImg.src = url;
-        return;
-      }
-      const probe = new Image();
-      probe.onload = () => {
-        if (token !== avatarReqToken) return;
-        avatarImg.src = url;
-        avatarImg.classList.remove("is-hidden");
-        monogram.classList.add("is-hidden");
-      };
-      probe.onerror = () => {
-        missingAvatarUrls.add(url);
-        tryIdx(idx + 1);
-      };
-      probe.src = url;
-    };
-    tryIdx(0);
+  const syncEmotion = (raw: string) => {
+    currentEmotion = normalizeEmotion(raw);
+    applyAmbientTheme(root, currentEmotion, tintEnabled);
+    void setPortrait(currentEmotion);
   };
 
-  const syncEmotion = (raw: string) => {
-    const clean = normalizeEmotion(raw);
-    currentEmotion = clean;
-    applyAmbientTheme(root, clean, true);
-    resolveAvatarForEmotion(clean);
-  };
+  void listen<boolean>("claudia://ambient-tint", event => {
+    tintEnabled = event.payload;
+    applyAmbientTheme(root, currentEmotion, tintEnabled);
+  });
+  void getConfig().then(config => {
+    tintEnabled = config.appearance.dynamic_tint ?? true;
+    applyAmbientTheme(root, currentEmotion, tintEnabled);
+  }).catch(() => { /* Keep the default tint if configuration is unavailable. */ });
 
   let transitionSeq = 0;
 
@@ -224,7 +179,10 @@ async function initPeek(): Promise<void> {
     const seq = ++transitionSeq;
     uiMode = "idle";
     panel.classList.remove("is-open");
-    await new Promise((resolve) => window.setTimeout(resolve, 190));
+    avatarBtn.classList.remove("attentive");
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      await new Promise((resolve) => window.setTimeout(resolve, 160));
+    }
     if (seq !== transitionSeq) return;
     panel.classList.remove("is-ask-mode");
     panel.classList.add("is-hidden");
@@ -255,10 +213,12 @@ async function initPeek(): Promise<void> {
     }
     if (seq !== transitionSeq) return;
 
+    title.textContent = "Quick Ask";
+    avatarBtn.classList.toggle("attentive", !!askInput.value);
     panel.classList.add("is-ask-mode");
     bubbleView.classList.add("is-hidden");
     askView.classList.remove("is-hidden");
-    askStatus.classList.add("is-hidden");
+    askStatus.classList.toggle("is-hidden", !isBusy);
     panel.classList.remove("is-hidden");
 
     await waitNextPaint();
@@ -292,10 +252,12 @@ async function initPeek(): Promise<void> {
           .then((res) => {
             bubbleNote.textContent = res.status_text;
             bubbleNote.classList.remove("is-hidden");
+            transcript.scrollTop = transcript.scrollHeight;
           })
           .catch((err: unknown) => {
             bubbleNote.textContent = err instanceof Error ? err.message : String(err);
             bubbleNote.classList.remove("is-hidden");
+            transcript.scrollTop = transcript.scrollHeight;
             btn.disabled = false;
           });
       });
@@ -312,6 +274,7 @@ async function initPeek(): Promise<void> {
     playSfx = true,
     skipResize = false,
     chips?: PeekActionChip[],
+    prompt?: string,
   ) => {
     syncEmotion(emotion);
     const seq = ++transitionSeq;
@@ -324,11 +287,13 @@ async function initPeek(): Promise<void> {
     }
 
     if (!skipResize) {
-      const approxLines = Math.max(1, Math.ceil(text.length / 40));
+      const approxLines = text.split("\n").reduce(
+        (total, line) => total + Math.max(1, Math.ceil(line.length / 36)), 0,
+      );
       const hasChips = Boolean(chips && chips.length > 0);
       const heightHint = Math.min(
         230,
-        Math.max(122, 86 + approxLines * 20 + (note ? 20 : 0) + (hasChips ? 32 : 0)),
+        Math.max(122, 102 + approxLines * 21 + (prompt ? 26 : 0) + (note ? 28 : 0) + (hasChips ? 34 : 0)),
       );
       try {
         await setPeekUiState("bubble", heightHint);
@@ -338,8 +303,14 @@ async function initPeek(): Promise<void> {
       if (seq !== transitionSeq) return;
     }
 
+    title.textContent = "Claudia";
+    avatarBtn.classList.remove("attentive");
+    question.textContent = prompt ?? "";
+    question.classList.toggle("is-hidden", !prompt);
+    replyBtn.classList.toggle("peek-action-btn-primary", !chips?.length);
     bubbleText.classList.remove("is-updating");
     void bubbleText.offsetWidth;
+    transcript.scrollTop = 0;
     bubbleText.textContent = text;
     bubbleText.classList.add("is-updating");
     renderBubbleChips(chips);
@@ -369,9 +340,13 @@ async function initPeek(): Promise<void> {
 
     sfx.unlock();
     isBusy = true;
+    void setPortrait("thinking");
+    avatarBtn.classList.remove("attentive");
     askInput.disabled = true;
     sendBtn.disabled = true;
-    askStatus.textContent = "Claudia is typing...";
+    askView.classList.add("waiting");
+    askStatus.removeAttribute("title");
+    askStatus.textContent = "Claudia is typing…";
     askStatus.classList.remove("is-hidden");
 
     const streamId = `peek-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -387,7 +362,9 @@ async function initPeek(): Promise<void> {
       askInput.value = "";
 
       const replyText =
-        response.assistant_messages.map((m) => m.content).join("\n\n").trim() || "Done.";
+        response.failed_summary
+          ? "Open chat to see the tool result and retry the answer."
+          : response.assistant_messages.map((m) => m.content).join("\n").trim() || "Done.";
       const note = response.pending_action
         ? `Action ready: ${response.pending_action.label} — click Open to review.`
         : response.auto_executed_action
@@ -412,18 +389,29 @@ async function initPeek(): Promise<void> {
             ]
           : [];
 
-      await showBubble(replyText, response.emotion, 14, note, true, false, quickChips);
+      await showBubble(replyText, response.emotion, 14, note, true, false, quickChips, text);
     } catch (err: unknown) {
       activeStreamId = null;
       const msg = err instanceof Error ? err.message : String(err);
+      void setPortrait("worried");
       askStatus.textContent = msg;
+      askStatus.title = msg;
+      void setPeekUiState("quick_ask", 170).catch(() => {});
       askStatus.classList.remove("is-hidden");
     } finally {
+      askView.classList.remove("waiting");
       isBusy = false;
       askInput.disabled = false;
-      sendBtn.disabled = false;
+      sendBtn.disabled = !askInput.value.trim();
     }
   };
+
+  panel.addEventListener("focusin", clearDismissTimer);
+  panel.addEventListener("focusout", () => {
+    queueMicrotask(() => {
+      if (uiMode === "bubble") scheduleAutoDismiss(pendingDismissMs / 1000);
+    });
+  });
 
   // Hover pause for auto-dismiss
   root.addEventListener("mouseenter", () => {
@@ -437,7 +425,10 @@ async function initPeek(): Promise<void> {
     }
   });
 
-  // Distinguish click vs drag on avatar pill
+  // Keyboard activation does not produce a pointerup event.
+  avatarBtn.addEventListener("click", event => {
+    if (event.detail === 0) void (uiMode === "idle" ? enterQuickAsk() : enterIdle());
+  });
   let pointerStart: { x: number; y: number; dragged: boolean } | null = null;
   avatarBtn.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
@@ -480,18 +471,16 @@ async function initPeek(): Promise<void> {
   closeBubbleBtn.addEventListener("click", () => {
     void enterIdle();
   });
-  closeAskBtn.addEventListener("click", () => {
-    void enterIdle();
-  });
   sendBtn.addEventListener("click", () => {
     void submitQuickAsk();
   });
   askInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       void submitQuickAsk();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       void enterIdle();
     }
   });

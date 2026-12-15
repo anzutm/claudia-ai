@@ -65,6 +65,7 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   input.type = "password";
   input.className = "modal-input";
   input.placeholder = "Paste Gemini API key (AIza...)";
+  input.setAttribute("aria-label", "Gemini API key");
   input.autocomplete = "off";
   input.spellcheck = false;
 

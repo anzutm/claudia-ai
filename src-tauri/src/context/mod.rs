@@ -70,13 +70,18 @@ pub fn format_live_media_timer_line(
     }
 }
 
-pub async fn read_live_media_and_timer_line() -> Option<String> {
+pub async fn read_live_media_and_timer_line(include_mpris: bool) -> Option<String> {
     let (mpris_raw, timer_raw) = tokio::join!(
-        run_cmd_with_timeout(
-            "playerctl",
-            &["metadata", "--format", "{{status}}||{{artist}}||{{title}}"],
-            LIVE_PROBE_TIMEOUT,
-        ),
+        async {
+            if !include_mpris {
+                return None;
+            }
+            run_cmd_with_timeout(
+                "playerctl",
+                &["metadata", "--format", "{{status}}||{{artist}}||{{title}}"],
+                LIVE_PROBE_TIMEOUT,
+            ).await
+        },
         run_cmd_with_timeout("qs", &["ipc", "call", "timer", "status"], LIVE_PROBE_TIMEOUT),
     );
     format_live_media_timer_line(mpris_raw.as_deref(), timer_raw.as_deref())
@@ -108,7 +113,17 @@ impl AmbientContextCache {
             let guard = self.cached.read().await;
             if let Some((captured_at, snapshot)) = guard.as_ref() {
                 if captured_at.elapsed() < CONTEXT_CACHE_TTL {
-                    return snapshot.clone();
+                    let mut visible = snapshot.clone();
+                    if !config.include_mpris {
+                        visible.mpris = None;
+                    }
+                    if !config.include_active_window {
+                        visible.active_window = None;
+                    }
+                    if !config.include_system_stats {
+                        visible.system = None;
+                    }
+                    return visible;
                 }
             }
         }
@@ -317,9 +332,10 @@ mod tests {
             include_system_stats: false,
             ..ContextConfig::default()
         };
-        let hit = cache.get_or_collect(&enabled_cfg, false).await;
+        let hit = cache.get_or_collect(&ContextConfig::default(), false).await;
         assert_eq!(hit.mpris.as_ref().map(|m| m.title.as_str()), Some("Cached Track"));
 
+        assert!(cache.get_or_collect(&enabled_cfg, false).await.mpris.is_none());
         let forced = cache.get_or_collect(&enabled_cfg, true).await;
         assert!(forced.mpris.is_none());
     }

@@ -49,14 +49,14 @@ function emotionPalette(emotion: ClaudiaEmotion): {
   switch (emotion) {
     case "happy":
       return {
-        primary: "rgba(111, 227, 200, 0.065)",
+        primary: "rgba(245, 195, 141, 0.085)",
         border: "rgba(111, 227, 200, 0.20)",
         ring: "#6fe3c8",
         glow: "rgba(111, 227, 200, 0.24)",
       };
     case "thinking":
       return {
-        primary: "rgba(130, 176, 255, 0.06)",
+        primary: "rgba(129, 187, 255, 0.105)",
         border: "rgba(130, 176, 255, 0.20)",
         ring: "#9bc2ff",
         glow: "rgba(130, 176, 255, 0.22)",
@@ -85,7 +85,7 @@ function emotionPalette(emotion: ClaudiaEmotion): {
     case "neutral":
     default:
       return {
-        primary: "rgba(229, 229, 229, 0.045)",
+        primary: "rgba(126, 184, 244, 0.105)",
         border: "rgba(255, 255, 255, 0.12)",
         ring: "var(--accent)",
         glow: "rgba(229, 229, 229, 0.16)",

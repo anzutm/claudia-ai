@@ -335,6 +335,35 @@ async fn run_hyprctl(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+// Hyprland can tile a newly mapped Wayland window despite GTK's keep-above hint.
+// Leave existing floating geometry and other Claudia instances alone.
+pub(crate) fn on_main_shown(app: &AppHandle) {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return;
+    }
+    let Ok(cfg) = app.state::<ConfigState>().snapshot() else {
+        return;
+    };
+    if !cfg.window.always_on_top {
+        return;
+    }
+    let script = format!(
+        r#"for _, win in ipairs(hl.get_windows() or {{}}) do
+            if win.pid == {} and win.title == 'Claudia' and not win.floating and (not win.fullscreen or win.fullscreen == 0) then
+                hl.dispatch(hl.dsp.window.float({{ window = win, action = 'toggle' }}))
+                hl.dispatch(hl.dsp.window.resize({{ window = win, x = {}, y = {}, relative = false }}))
+            end
+        end"#,
+        std::process::id(),
+        cfg.window.width.max(360),
+        cfg.window.height.max(500)
+    );
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let _ = run_hyprctl(&["eval", &script]).await;
+    });
+}
+
 async fn probe_hyprland_anchor_and_monitor() -> (Option<(i32, i32)>, Option<MonitorRect>) {
     let monitors: Vec<HyprMonitorGeom> = run_hyprctl(&["monitors", "-j"])
         .await

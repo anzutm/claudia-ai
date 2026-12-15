@@ -1,4 +1,4 @@
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { createApiKeyModal } from "./components/api-key-modal";
 import { createChatFeed } from "./components/chat-feed";
 import { createComposer, type ComposerSubmitPayload } from "./components/composer";
@@ -33,7 +33,9 @@ import {
   rejectLocalAction,
   resetChatSession,
   searchMessages,
+  resumeReadTurn,
   sendMessage,
+  setContextEnabled,
   setApiKey,
   setDynamicTint,
   setFocusMode,
@@ -165,6 +167,7 @@ async function bootstrap(): Promise<void> {
   window.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
+      closeMobileSidebar();
       searchModalController?.open();
       return;
     }
@@ -177,12 +180,16 @@ async function bootstrap(): Promise<void> {
         memoryModalController.close();
         return;
       }
+      if (apiKeyModalController?.isOpen()) {
+        apiKeyModalController.close();
+        return;
+      }
       if (providerModalController?.isOpen()) {
         providerModalController.close();
         return;
       }
-      if (apiKeyModalController?.isOpen()) {
-        apiKeyModalController.close();
+      if (!headerController.settings.classList.contains("is-hidden")) {
+        headerController.settings.classList.add("is-hidden");
         return;
       }
       if (root.classList.contains("is-sidebar-open")) {
@@ -204,8 +211,11 @@ async function bootstrap(): Promise<void> {
     onEmotionChange: (emotion) => syncExpression(emotion),
   });
 
+  let thinkingTimer: number | undefined;
   const syncExpression = (emotion: string) => {
+    clearTimeout(thinkingTimer);
     currentEmotion = emotion;
+    composerController.setExpression(emotion);
     sidebarController.setExpression(emotion);
     applyAmbientTheme(root, emotion, dynamicTintEnabled);
   };
@@ -264,6 +274,12 @@ async function bootstrap(): Promise<void> {
     isBusy = busy;
     headerController.setBusy(busy);
     composerController.setBusy(busy);
+    clearTimeout(thinkingTimer);
+    if (busy) {
+      thinkingTimer = window.setTimeout(() => composerController.setExpression("thinking"), 300);
+    } else {
+      composerController.setExpression(currentEmotion);
+    }
   };
 
   const handleSend = async (payload: ComposerSubmitPayload) => {
@@ -335,6 +351,10 @@ async function bootstrap(): Promise<void> {
         await bubbleQueue.play(response.assistant_messages, response.emotion);
       }
 
+      if (response.failed_summary) {
+        chatFeedController.hideTyping();
+        chatFeedController.appendFailedSummary(response.failed_summary);
+      }
       if (response.auto_executed_action) {
         chatFeedController.appendAutoActionNotice(response.auto_executed_action);
       } else if (response.pending_action) {
@@ -438,7 +458,9 @@ async function bootstrap(): Promise<void> {
 
   const handleToggleDynamicTint = async (enabled: boolean) => {
     dynamicTintEnabled = enabled;
+    headerController.setTint(enabled);
     sidebarController.setDynamicTintEnabled(enabled);
+    void emitTo("peek", "claudia://ambient-tint", enabled).catch(() => {});
     applyAmbientTheme(root, currentEmotion, enabled);
     try {
       await setDynamicTint(enabled);
@@ -461,12 +483,24 @@ async function bootstrap(): Promise<void> {
   };
 
   sidebarController = createSidebar({
+    onClose: toggleMobileSidebar,
+    onOpenMemory: () => memoryModalController.open(),
+    onOpenSettings: () => headerController.settings.classList.remove("is-hidden"),
+    onOpenSearch: () => {
+      closeMobileSidebar();
+      searchModalController.open();
+    },
+    onContextChanged: enabled => headerController.setContext(enabled),
     onRefreshContext: () => {
       void refreshContextPreview(true);
     },
-    onToggleContext: (enabled) => {
-      if (enabled) {
-        void refreshContextPreview(false);
+    onToggleContext: async (enabled) => {
+      try {
+        await setContextEnabled(enabled);
+        if (enabled) void refreshContextPreview(true);
+      } catch (err) {
+        sidebarController.setContextEnabled(!enabled);
+        chatFeedController.showError(String(err), { canRetry: false, showApiKeyButton: false });
       }
     },
     onOpenProvider: openProviderModal,
@@ -476,6 +510,9 @@ async function bootstrap(): Promise<void> {
   });
 
   headerController = createHeader({
+    onToggleContext: () => sidebarController.toggleContext(),
+    onOpenProvider: openProviderModal,
+    onToggleTint: () => void handleToggleDynamicTint(!dynamicTintEnabled),
     onToggleSidebar: toggleMobileSidebar,
     onOpenSearch: () => {
       searchModalController.open();
@@ -525,11 +562,26 @@ async function bootstrap(): Promise<void> {
     onOpenApiKey: () => {
       apiKeyModalController.open(currentKeyStatus);
     },
+    onResumeRead: async (id, alwaysAllow) => {
+      const result = await resumeReadTurn(id, alwaysAllow);
+      if (result.failed_summary) {
+        chatFeedController.appendFailedSummary(result.failed_summary);
+      }
+      for (const message of result.messages) {
+        if (message.session_id !== activeSessionId) continue;
+        chatFeedController.appendMessage(message);
+        if (message.emotion) syncExpression(message.emotion);
+      }
+    },
     onConfirmAction: (actionId, alwaysAllow) => confirmLocalAction(actionId, alwaysAllow),
     onRejectAction: (actionId) => rejectLocalAction(actionId),
   });
 
   composerController = createComposer({
+    onProfile: () => {
+      if (window.innerWidth >= 900) root.classList.remove("is-sidebar-collapsed");
+      else toggleMobileSidebar();
+    },
     onSend: (payload) => {
       void handleSend(payload);
     },
@@ -583,6 +635,7 @@ async function bootstrap(): Promise<void> {
       headerController.setApiKeyConfigured(
         settings.active_provider === "openai_compat" || settings.gemini_key_status.has_api_key,
       );
+      headerController.setModel(settings.active_model_display);
       sidebarController.setModelName(settings.active_model_display);
       chatFeedController.clearError();
     },
@@ -626,11 +679,38 @@ async function bootstrap(): Promise<void> {
     sidebarController.element,
     sidebarBackdrop,
     chatColumn,
-    apiKeyModalController.element,
+    headerController.settings,
     providerModalController.element,
+    apiKeyModalController.element,
     memoryModalController.element,
     searchModalController.element,
   );
+
+  // Native tab navigation must stay in the foremost sheet, including
+  // the API key dialog opened on top of the provider selector.
+  const sheets = Array.from(root.querySelectorAll<HTMLElement>(".modal-backdrop"));
+  let previousLayer: HTMLElement | null = null;
+  const syncLayers = () => {
+    const top = sheets.filter(sheet => !sheet.classList.contains("is-hidden")).pop();
+    const mobile = window.innerWidth < 900;
+    const drawer = mobile && root.classList.contains("is-sidebar-open");
+    chatColumn.inert = !!top || drawer;
+    sidebarController.element.inert = !!top || (mobile ? !drawer : root.classList.contains("is-sidebar-collapsed"));
+    for (const sheet of sheets) sheet.inert = sheet !== top;
+    const layer = top ?? (drawer ? sidebarController.element : null);
+    if (layer && !layer.contains(document.activeElement)) {
+      const target = layer.querySelector<HTMLElement>(".modal-form input, input[type=search]")
+        ?? layer.querySelector<HTMLElement>("button:not([disabled])");
+      target?.focus({ preventScroll: true });
+    } else if (previousLayer && !layer) {
+      composerController.focus();
+    }
+    previousLayer = layer;
+  };
+  const observer = new MutationObserver(syncLayers);
+  for (const layer of [root, ...sheets]) observer.observe(layer, { attributeFilter: ["class"] });
+  window.addEventListener("resize", syncLayers);
+  syncLayers();
 
   void listen<FocusSnapshot>("claudia://focus-changed", (event) => {
     applyFocusSnapshot(event.payload);
@@ -658,6 +738,9 @@ async function bootstrap(): Promise<void> {
       chatFeedController.appendMessage(msg);
     }
     syncExpression(payload.emotion);
+    if (payload.failed_summary) {
+      chatFeedController.appendFailedSummary(payload.failed_summary);
+    }
     if (payload.auto_executed_action) {
       chatFeedController.appendAutoActionNotice(payload.auto_executed_action);
     } else if (payload.pending_action) {
@@ -746,12 +829,13 @@ async function bootstrap(): Promise<void> {
     activeSessionId = history.session_id;
     currentProviderSettings = providerSettings;
     if (Number.isFinite(config.appearance.opacity)) {
-      const mainAlpha = Math.min(0.95, Math.max(0.25, config.appearance.opacity));
-      const sidebarAlpha = Math.min(0.95, mainAlpha + 0.06);
-      root.style.setProperty("--bg-main", `rgba(18, 18, 18, ${mainAlpha.toFixed(2)})`);
-      root.style.setProperty("--bg-sidebar", `rgba(24, 24, 24, ${sidebarAlpha.toFixed(2)})`);
+      // Apply configured transparency over a dark reading surface.
+      const opacity = Math.min(1, Math.max(0.25, config.appearance.opacity));
+      root.style.setProperty("--surface-opacity", String(0.94 + 0.06 * opacity));
     }
     dynamicTintEnabled = config.appearance.dynamic_tint ?? true;
+    headerController.setTint(dynamicTintEnabled);
+    headerController.setModel(providerSettings.active_model_display);
     sidebarController.setDynamicTintEnabled(dynamicTintEnabled);
     applyFocusSnapshot(focusSnapshot);
     applyResourceGuardSnapshot(guardSnapshot);

@@ -1,3 +1,4 @@
+import { bindPopup, createPortrait, icon } from "./ambang";
 import type { ClipboardPayload, ReplyPreview, ScreenshotCapture } from "../lib/ipc";
 
 export interface ComposerSubmitPayload {
@@ -8,6 +9,7 @@ export interface ComposerSubmitPayload {
 }
 
 export interface ComposerCallbacks {
+  onProfile: () => void;
   onSend: (payload: ComposerSubmitPayload) => void;
   onAttachClipboard: () => Promise<ClipboardPayload | null>;
   onCaptureScreenshot: (mode: "region" | "screen") => Promise<ScreenshotCapture | null>;
@@ -16,6 +18,7 @@ export interface ComposerCallbacks {
 export interface ComposerController {
   element: HTMLElement;
   focus: () => void;
+  setExpression: (emotion: string) => void;
   setReplyTarget: (target: ReplyPreview | null) => void;
   setBusy: (busy: boolean) => void;
 }
@@ -82,16 +85,37 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
     <circle cx="8" cy="8.2" r="2.1" stroke="currentColor" stroke-width="1.35"/>
   </svg>`;
 
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "composer-icon-btn";
+  add.innerHTML = icon("plus");
+  add.setAttribute("aria-label", "Add attachment");
+  const screenBtn = document.createElement("button");
+  screenBtn.type = "button";
+  screenBtn.innerHTML = icon("monitor") + "Full screen";
+  clipboardBtn.append("Clipboard text");
+  screenshotBtn.append("Capture area");
+  const popup = document.createElement("div");
+  popup.className = "popup attachments";
+  popup.append(clipboardBtn, screenshotBtn, screenBtn);
+  bindPopup(add, popup);
+  const portrait = document.createElement("button");
+  portrait.type = "button";
+  portrait.setAttribute("aria-label", "Claudia’s profile and context");
+  portrait.onclick = callbacks.onProfile;
+  const setExpression = createPortrait(portrait);
+
   const textarea = document.createElement("textarea");
   textarea.className = "composer-input";
   textarea.rows = 1;
-  textarea.placeholder = "Message Claudia...";
+  textarea.placeholder = "Message Claudia…";
   textarea.setAttribute("aria-label", "Message Claudia");
 
   const sendBtn = document.createElement("button");
   sendBtn.type = "submit";
   sendBtn.className = "composer-send";
-  sendBtn.textContent = "Send";
+  sendBtn.innerHTML = icon("send");
+  sendBtn.setAttribute("aria-label", "Send message");
   sendBtn.disabled = true;
 
   let currentReply: ReplyPreview | null = null;
@@ -106,6 +130,8 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
     textarea.style.height = `${Math.min(textarea.scrollHeight, 120)}px`;
     textarea.disabled = locked;
     cancelReplyBtn.disabled = locked;
+    add.disabled = screenBtn.disabled = locked;
+    portrait.classList.toggle("attentive", !locked && textarea.value.length > 0);
     clipboardBtn.disabled = locked;
     screenshotBtn.disabled = locked;
 
@@ -240,9 +266,8 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
       });
   });
 
-  screenshotBtn.addEventListener("click", (event) => {
+  const capture = (mode: "region" | "screen") => {
     if (isBusy || isCapturing) return;
-    const mode: "region" | "screen" = event.shiftKey ? "screen" : "region";
     isCapturing = true;
     syncLayout();
     void callbacks
@@ -258,7 +283,9 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
         syncLayout();
         textarea.focus();
       });
-  });
+  };
+  screenshotBtn.onclick = (event) => capture(event.shiftKey ? "screen" : "region");
+  screenBtn.onclick = () => capture("screen");
 
   cancelReplyBtn.addEventListener("click", () => {
     if (!isBusy) {
@@ -269,7 +296,7 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
   textarea.addEventListener("input", syncLayout);
 
   textarea.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       submitMessage();
     }
@@ -280,12 +307,16 @@ export function createComposer(callbacks: ComposerCallbacks): ComposerController
     submitMessage();
   });
 
-  form.append(clipboardBtn, screenshotBtn, textarea, sendBtn);
-  inner.append(replyBar, attachmentsBar, form);
+  form.append(add, textarea, sendBtn);
+  const surface = document.createElement("div");
+  surface.className = "composer-surface";
+  surface.append(replyBar, attachmentsBar, form);
+  inner.append(surface, popup, portrait);
   wrapper.append(inner);
 
   return {
     element: wrapper,
+    setExpression,
     focus() {
       textarea.focus();
     },

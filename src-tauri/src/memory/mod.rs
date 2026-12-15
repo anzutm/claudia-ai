@@ -2,10 +2,12 @@ pub mod extractor;
 pub mod summarizer;
 
 use rusqlite::Connection;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::db::queries::{
-    delete_memory_by_id, insert_memory, list_all_memories, update_memory, MemoryItem,
+    delete_memory_by_id, get_core_memories, get_memories_by_category, insert_memory,
+    list_all_memories, memory_keywords, search_relevant_memories, update_memory,
+    update_memory_entry, MemoryItem,
 };
 
 pub fn normalize_memory_category(raw: &str) -> Result<&'static str, String> {
@@ -14,85 +16,118 @@ pub fn normalize_memory_category(raw: &str) -> Result<&'static str, String> {
         "project" => Ok("project"),
         "habit" => Ok("habit"),
         "personal" => Ok("personal"),
-        other => Err(format!(
-            "Kategori memori '{}' tidak valid (gunakan: preference, project, habit, personal).",
-            other
-        )),
+        _ => Err("Invalid memory category. Use preference, project, habit, or personal.".into()),
     }
 }
 
-fn tokenize_keywords(text: &str) -> HashSet<String> {
-    text.to_ascii_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|tok| tok.len() >= 3)
-        .map(str::to_string)
-        .collect()
-}
+pub(crate) const MAX_PROMPT_MEMORIES: usize = 6;
+pub(crate) const MAX_FACT_BYTES: usize = 160;
 
-fn jaccard_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
+pub(crate) fn compact_fact(text: &str) -> String {
+    let mut result = String::new();
+    for word in text.split_whitespace() {
+        let word: String = word.chars().filter(|ch| !ch.is_control()).collect();
+        if word.is_empty() {
+            continue;
+        }
+        if result.len() + word.len() + 1 > MAX_FACT_BYTES {
+            if result.is_empty() {
+                result.extend(
+                    word.char_indices()
+                        .take_while(|(i, ch)| i + ch.len_utf8() <= MAX_FACT_BYTES - 3)
+                        .map(|(_, ch)| ch),
+                );
+            }
+            result.push('…');
+            break;
+        }
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.push_str(&word);
     }
-    let intersection = a.intersection(b).count() as f64;
-    let union = a.union(b).count() as f64;
-    if union == 0.0 {
-        0.0
-    } else {
-        intersection / union
-    }
+    result
 }
 
 pub fn select_relevant_memories(
-    memories: &[MemoryItem],
-    query_text: &str,
-    max_items: usize,
-) -> Vec<MemoryItem> {
-    if memories.is_empty() || max_items == 0 {
-        return Vec::new();
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MemoryItem>, String> {
+    let limit = limit.min(MAX_PROMPT_MEMORIES);
+    let mut selected = get_core_memories(conn, 4, limit.min(2))?;
+    let topic_slots = (limit - selected.len()).min(4);
+    if topic_slots > 0 {
+        let anchors: HashSet<_> = selected.iter().map(|item| item.id.clone()).collect();
+        let mut facts: HashSet<_> = selected.iter().map(memory_key).collect();
+        selected.extend(
+            search_relevant_memories(conn, query, 12)?
+                .into_iter()
+                .filter(|item| !anchors.contains(&item.id) && facts.insert(memory_key(item)))
+                .take(topic_slots),
+        );
     }
-
-    let query_tokens = tokenize_keywords(query_text);
-
-    let mut scored: Vec<(i64, usize)> = memories
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            let item_tokens = tokenize_keywords(&item.content);
-            let overlap = query_tokens.intersection(&item_tokens).count() as i64;
-            let score = (overlap * 10) + ((item.importance as i64) * 2);
-            (score, idx)
-        })
-        .collect();
-
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0).then_with(|| {
-            memories[b.1]
-                .updated_at
-                .cmp(&memories[a.1].updated_at)
-        })
-    });
-
-    scored
-        .into_iter()
-        .take(max_items)
-        .map(|(_, idx)| memories[idx].clone())
-        .collect()
+    Ok(selected)
 }
 
 pub fn format_memories_for_prompt(memories: &[MemoryItem]) -> Option<String> {
-    if memories.is_empty() {
-        return None;
+    let mut lines = vec!["[Memori Relevan]".to_owned()];
+    let mut bytes = 0;
+    for memory in memories.iter().take(MAX_PROMPT_MEMORIES) {
+        let fact = compact_fact(&memory.content);
+        if fact.is_empty() {
+            continue;
+        }
+        let line = format!("- [{}] {}", memory.category, fact);
+        if bytes + line.len() + 1 > 720 {
+            continue;
+        }
+        bytes += line.len() + 1;
+        lines.push(line);
     }
+    (lines.len() > 1).then(|| lines.join("\n"))
+}
 
-    let lines: Vec<String> = memories
-        .iter()
-        .map(|m| format!("- [{}] {}", m.category, m.content))
-        .collect();
+fn normalized(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
 
-    Some(format!(
-        "Memori Jangka Panjang tentang Anzu (gunakan secara alami bila relevan, jangan diulang kaku):\n{}",
-        lines.join("\n")
-    ))
+fn memory_key(item: &MemoryItem) -> (String, String) {
+    (item.category.clone(), normalized(&item.content))
+}
+
+/// Lexical overlap nominates candidates. Only exact matches can skip classification.
+pub(crate) fn overlapping_memories(
+    conn: &Connection,
+    category: &str,
+    content: &str,
+) -> Result<Vec<MemoryItem>, String> {
+    let key = normalized(content);
+    let new_tokens: HashSet<_> = memory_keywords(content).into_iter().collect();
+    let mut hits = Vec::new();
+    for old in get_memories_by_category(conn, category)? {
+        if normalized(&old.content) == key {
+            return Ok(vec![old]);
+        }
+        let old_tokens: HashSet<_> = memory_keywords(&old.content).into_iter().collect();
+        let shared = new_tokens.intersection(&old_tokens).count();
+        let longest = new_tokens.len().max(old_tokens.len());
+        if shared >= 2 || (shared == 1 && longest <= 4) {
+            hits.push((
+                shared * 100 / (old_tokens.len() + new_tokens.len() - shared),
+                old,
+            ));
+        }
+    }
+    hits.sort_by(|(a, _), (b, _)| b.cmp(a));
+    Ok(hits.into_iter().take(4).map(|(_, item)| item).collect())
+}
+
+pub(crate) fn same_fact(a: &str, b: &str) -> bool {
+    normalized(a) == normalized(b)
 }
 
 pub fn upsert_or_deduplicate_memory(
@@ -104,35 +139,17 @@ pub fn upsert_or_deduplicate_memory(
     let category = normalize_memory_category(raw_category)?;
     let content = raw_content.trim();
     if content.is_empty() {
-        return Err("Isi memori tidak boleh kosong.".to_string());
+        return Err("Memory content cannot be empty.".into());
     }
-
-    let normalized_new = content.to_ascii_lowercase();
-    let new_tokens = tokenize_keywords(content);
-    let existing = list_all_memories(conn)?;
-
-    for item in existing {
-        if item.category != category {
-            continue;
+    if let Some(old) = get_memories_by_category(conn, category)?
+        .into_iter()
+        .find(|item| same_fact(&item.content, content))
+    {
+        if old.importance >= importance.clamp(1, 5) {
+            return Ok(old);
         }
-        let normalized_old = item.content.trim().to_ascii_lowercase();
-        let old_tokens = tokenize_keywords(&item.content);
-        let is_substring =
-            normalized_old == normalized_new
-                || normalized_old.contains(&normalized_new)
-                || normalized_new.contains(&normalized_old);
-
-        if is_substring || jaccard_similarity(&old_tokens, &new_tokens) >= 0.65 {
-            let next_importance = item.importance.max(importance.clamp(1, 5));
-            let next_content = if content.chars().count() >= item.content.chars().count() {
-                content
-            } else {
-                &item.content
-            };
-            return update_memory(conn, &item.id, category, next_content, next_importance);
-        }
+        return update_memory_entry(conn, &old, &old.content, importance);
     }
-
     insert_memory(conn, category, content, importance)
 }
 
@@ -145,63 +162,36 @@ pub fn edit_memory_entry(
 ) -> Result<MemoryItem, String> {
     let clean_id = id.trim();
     if clean_id.is_empty() {
-        return Err("ID memori tidak valid.".to_string());
+        return Err("Invalid memory ID.".to_string());
     }
     let category = normalize_memory_category(raw_category)?;
     let content = raw_content.trim();
     if content.is_empty() {
-        return Err("Isi memori tidak boleh kosong.".to_string());
+        return Err("Memory content cannot be empty.".to_string());
     }
     update_memory(conn, clean_id, category, content, importance)
 }
 
 pub fn deduplicate_existing_memories(conn: &Connection) -> Result<usize, String> {
-    let existing = list_all_memories(conn)?;
-    let mut kept: Vec<MemoryItem> = Vec::new();
-    let mut removed_count = 0usize;
-
-    for item in existing {
-        let norm = item.content.trim().to_ascii_lowercase();
-        let tokens = tokenize_keywords(&item.content);
-        let mut matched_idx: Option<usize> = None;
-
-        for (idx, prev) in kept.iter().enumerate() {
-            if prev.category != item.category {
-                continue;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
+    let mut kept = HashMap::new();
+    let mut removed = 0;
+    // Highest importance and most recent row is first. Keep ambiguous facts intact.
+    for item in list_all_memories(&tx)? {
+        match kept.entry(memory_key(&item)) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                delete_memory_by_id(&tx, &item.id)?;
+                removed += 1;
             }
-            let prev_norm = prev.content.trim().to_ascii_lowercase();
-            let prev_tokens = tokenize_keywords(&prev.content);
-            let is_sub = prev_norm == norm || prev_norm.contains(&norm) || norm.contains(&prev_norm);
-            if is_sub || jaccard_similarity(&prev_tokens, &tokens) >= 0.65 {
-                matched_idx = Some(idx);
-                break;
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(());
             }
-        }
-
-        if let Some(idx) = matched_idx {
-            let best_imp = kept[idx].importance.max(item.importance);
-            let best_content = if item.content.chars().count() > kept[idx].content.chars().count() {
-                item.content.clone()
-            } else {
-                kept[idx].content.clone()
-            };
-            let updated = update_memory(
-                conn,
-                &kept[idx].id,
-                &kept[idx].category,
-                &best_content,
-                best_imp,
-            )?;
-            kept[idx] = updated;
-            if delete_memory_by_id(conn, &item.id).is_ok() {
-                removed_count += 1;
-            }
-        } else {
-            kept.push(item);
         }
     }
-
-    Ok(removed_count)
+    tx.commit().map_err(|err| err.to_string())?;
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -209,6 +199,28 @@ mod tests {
     use super::*;
     use crate::db::queries::delete_memory_by_id;
     use crate::db::run_migrations;
+
+    #[test]
+    fn prompt_budget_caps_legacy_rows_and_normalizes_whitespace() {
+        let memories: Vec<_> = (0..10)
+            .map(|i| MemoryItem {
+                id: i.to_string(),
+                category: "project".into(),
+                content: format!("Line one\n{}", "界".repeat(200)),
+                importance: 3,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .collect();
+        let prompt = format_memories_for_prompt(&memories).unwrap();
+        assert!(prompt.starts_with("[Memori Relevan]"));
+        assert!(prompt.lines().count() <= 7);
+        assert!(prompt
+            .lines()
+            .skip(1)
+            .all(|line| line.starts_with("- [project] Line one")));
+        assert!(prompt.len() <= "[Memori Relevan]".len() + 720);
+    }
 
     #[test]
     fn crud_and_deduplication_work_on_memories_table() {
@@ -226,20 +238,22 @@ mod tests {
         let dup = upsert_or_deduplicate_memory(
             &conn,
             "project",
-            "Sedang mengembangkan aplikasi desktop Claudia pakai Tauri dan Rust di Linux",
+            "SEDANG mengembangkan aplikasi desktop Claudia pakai Tauri dan Rust",
             5,
         )
         .expect("deduplicate similar memory");
 
         assert_eq!(first.id, dup.id);
         assert_eq!(dup.importance, 5);
-        assert!(dup.content.contains("Linux"));
+        assert_eq!(dup.content, first.content);
 
         let all = list_all_memories(&conn).expect("list memories");
         assert_eq!(all.len(), 1);
 
         delete_memory_by_id(&conn, &dup.id).expect("delete memory");
-        assert!(list_all_memories(&conn).expect("empty after delete").is_empty());
+        assert!(list_all_memories(&conn)
+            .expect("empty after delete")
+            .is_empty());
     }
 
     #[test]
@@ -247,10 +261,10 @@ mod tests {
         let conn = Connection::open_in_memory().expect("in-memory db");
         run_migrations(&conn).expect("migrations");
 
-        let m1 = insert_memory(&conn, "preference", "Suka main Wuthering Waves malam", 3)
-            .expect("m1");
-        let _m2 = insert_memory(&conn, "preference", "Suka main Wuthering Waves malam hari", 5)
-            .expect("m2");
+        let m1 =
+            insert_memory(&conn, "preference", "Suka main Wuthering Waves malam", 3).expect("m1");
+        let _m2 =
+            insert_memory(&conn, "preference", "SUKA main Wuthering Waves malam", 5).expect("m2");
 
         let merged = deduplicate_existing_memories(&conn).expect("dedup");
         assert_eq!(merged, 1);
@@ -273,36 +287,29 @@ mod tests {
     }
 
     #[test]
-    fn selects_relevant_memories_by_keyword_overlap_and_importance() {
-        let items = vec![
-            MemoryItem {
-                id: "1".to_string(),
-                category: "preference".to_string(),
-                content: "Suka minum kopi hitam di pagi hari".to_string(),
-                importance: 4,
-                created_at: 10,
-                updated_at: 10,
-            },
-            MemoryItem {
-                id: "2".to_string(),
-                category: "project".to_string(),
-                content: "Membangun proyek Claudia dengan Rust Tauri dan SQLite".to_string(),
-                importance: 3,
-                created_at: 20,
-                updated_at: 20,
-            },
-            MemoryItem {
-                id: "3".to_string(),
-                category: "habit".to_string(),
-                content: "Sering begadang saat weekend".to_string(),
-                importance: 2,
-                created_at: 30,
-                updated_at: 30,
-            },
-        ];
-
-        let selected = select_relevant_memories(&items, "error sqlite rust di claudia", 2);
-        assert_eq!(selected.len(), 2);
-        assert_eq!(selected[0].id, "2");
+    fn test_topic_aware_retrieval_ranking() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let topic = insert_memory(&conn, "project", "Claudia uses Rust and SQLite", 3).unwrap();
+        let related = insert_memory(&conn, "project", "Claudia tests Rust and SQLite", 2).unwrap();
+        let core = insert_memory(&conn, "personal", "Uses Linux", 5).unwrap();
+        insert_memory(&conn, "habit", "Drinks coffee", 3).unwrap();
+        assert_eq!(
+            select_relevant_memories(&conn, "Rust SQLite", 99)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            [core.id, topic.id, related.id]
+        );
+        for n in 0..12 {
+            insert_memory(&conn, "project", &format!("Rust project {n}"), 4).unwrap();
+        }
+        let selected = select_relevant_memories(&conn, "Rust", 99).unwrap();
+        assert_eq!(selected.len(), 6);
+        assert_eq!(
+            selected.iter().map(|m| &m.id).collect::<HashSet<_>>().len(),
+            6
+        );
     }
 }
