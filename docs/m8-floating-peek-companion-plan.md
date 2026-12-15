@@ -100,8 +100,10 @@ hl.window_rule({
     pin              = true,
     no_initial_focus = true,
     border_size      = 0,
+    decorate         = false,
     no_blur          = true,
     no_shadow        = true,
+    no_anim          = true,
     rounding         = 0,
     move             = "monitor_w-window_w-16 monitor_h-window_h-16",
 })

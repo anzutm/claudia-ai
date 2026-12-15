@@ -20,7 +20,7 @@ pub const PEEK_MARGIN: i32 = 16;
 pub const IDLE_WIDTH: u32 = 68;
 pub const IDLE_HEIGHT: u32 = 68;
 pub const EXPANDED_WIDTH: u32 = 388;
-pub const QUICK_ASK_HEIGHT: u32 = 88;
+pub const QUICK_ASK_HEIGHT: u32 = 104;
 pub const BUBBLE_DEFAULT_HEIGHT: u32 = 152;
 pub const GAMING_EXIT_MIN_SESSION_MS: i64 = 5 * 60 * 1000;
 
@@ -434,7 +434,6 @@ pub async fn apply_peek_ui_state(
         if !should_show {
             let _ = peek_win.hide();
         } else {
-            let _ = peek_win.set_size(LogicalSize::new(target_w as f64, target_h as f64));
             if !peek_win.is_visible().unwrap_or(false) {
                 let _ = peek_win.show();
             }
@@ -447,13 +446,31 @@ pub async fn apply_peek_ui_state(
                     target_h,
                     monitor_rect,
                 );
-                let batch = format!(
-                    "dispatch resizewindowpixel exact {} {},title:^{}$; dispatch movewindowpixel exact {} {},title:^{}$",
-                    w, h, PEEK_WINDOW_TITLE, x, y, PEEK_WINDOW_TITLE
+
+                // HyprLua (Hyprland 0.57+ Lua fork): resize FIRST (since Hyprland resizes
+                // floating windows around their center), then move to exact (x, y) so the
+                // right-bottom anchor stays locked to the exact pixel.
+                let lua_script = format!(
+                    "for _, win in ipairs(hl.get_windows() or {{}}) do if win.title == '{}' then hl.dispatch(hl.dsp.window.resize({{ window = win, x = {}, y = {}, relative = false }})); hl.dispatch(hl.dsp.window.move({{ window = win, x = {}, y = {}, relative = false }})); end end",
+                    PEEK_WINDOW_TITLE, w, h, x, y
                 );
-                if run_hyprctl(&["--batch", &batch]).await.is_none() {
-                    let _ = peek_win.set_position(LogicalPosition::new(x as f64, y as f64));
+                let hyprlua_ok = run_hyprctl(&["eval", &lua_script])
+                    .await
+                    .map(|out| !out.trim_start().starts_with("error:"))
+                    .unwrap_or(false);
+
+                if !hyprlua_ok {
+                    let _ = peek_win.set_size(LogicalSize::new(target_w as f64, target_h as f64));
+                    let batch = format!(
+                        "dispatch resizewindowpixel exact {} {},title:^{}$; dispatch movewindowpixel exact {} {},title:^{}$",
+                        w, h, PEEK_WINDOW_TITLE, x, y, PEEK_WINDOW_TITLE
+                    );
+                    if run_hyprctl(&["--batch", &batch]).await.is_none() {
+                        let _ = peek_win.set_position(LogicalPosition::new(x as f64, y as f64));
+                    }
                 }
+            } else {
+                let _ = peek_win.set_size(LogicalSize::new(target_w as f64, target_h as f64));
             }
 
             if clean_state == "quick_ask" {
@@ -512,7 +529,9 @@ pub async fn dispatch_peek_bubble(app: &AppHandle, event: PeekBubbleEvent, allow
     }
 
     overlay_state.set_last_emotion(&event.emotion);
-    let _ = apply_peek_ui_state(app, "bubble", None).await;
+    let approx_lines = (event.text.chars().count().max(1) + 39) / 40;
+    let height_hint = (86 + approx_lines as u32 * 20).clamp(122, 220);
+    let _ = apply_peek_ui_state(app, "bubble", Some(height_hint)).await;
     let _ = app.emit_to(PEEK_WINDOW_LABEL, EVENT_PEEK_BUBBLE, event);
 }
 

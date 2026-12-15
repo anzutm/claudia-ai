@@ -209,6 +209,7 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tracker = ProactiveTracker::default();
         let mut last_proactive_eval = Instant::now();
+        let mut timer_probe_failures: u8 = 0;
 
         loop {
             let (proactive_cfg, context_cfg, guard_cfg) = match app
@@ -242,10 +243,9 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                         .stdout(Stdio::piped())
                         .stderr(Stdio::null())
                         .kill_on_drop(true);
-                    if let Ok(Ok(out)) =
-                        tokio::time::timeout(Duration::from_millis(800), cmd.output()).await
-                    {
-                        if out.status.success() {
+                    match tokio::time::timeout(Duration::from_millis(800), cmd.output()).await {
+                        Ok(Ok(out)) if out.status.success() => {
+                            timer_probe_failures = 0;
                             let st = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
                             if st == "idle" || st.contains("idle") {
                                 overlay_state.mark_lucid_timer_active(false);
@@ -269,7 +269,16 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                                 .await;
                             }
                         }
+                        _ => {
+                            timer_probe_failures = timer_probe_failures.saturating_add(1);
+                            if timer_probe_failures >= 3 {
+                                overlay_state.mark_lucid_timer_active(false);
+                                timer_probe_failures = 0;
+                            }
+                        }
                     }
+                } else {
+                    timer_probe_failures = 0;
                 }
             }
 

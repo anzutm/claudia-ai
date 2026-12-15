@@ -6,6 +6,7 @@ import {
   sendMessage,
   setPeekUiState,
   type EmotionChangedEvent,
+  type OverlayStateSnapshot,
   type PeekBubbleEvent,
   type StreamBubbleEvent,
   type ToolStatusEvent,
@@ -202,9 +203,24 @@ async function initPeek(): Promise<void> {
     resolveAvatarForEmotion(clean);
   };
 
+  let transitionSeq = 0;
+
+  const waitNextPaint = (): Promise<void> =>
+    new Promise((resolve) => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    });
+
   const enterIdle = async () => {
     clearDismissTimer();
+    if (uiMode === "idle" && panel.classList.contains("is-hidden")) return;
+    const seq = ++transitionSeq;
     uiMode = "idle";
+    panel.classList.remove("is-open");
+    await new Promise((resolve) => window.setTimeout(resolve, 190));
+    if (seq !== transitionSeq) return;
+    panel.classList.remove("is-ask-mode");
     panel.classList.add("is-hidden");
     bubbleView.classList.add("is-hidden");
     askView.classList.add("is-hidden");
@@ -218,17 +234,31 @@ async function initPeek(): Promise<void> {
 
   const enterQuickAsk = async () => {
     clearDismissTimer();
+    const seq = ++transitionSeq;
+    const wasAlreadyExpanded = !panel.classList.contains("is-hidden");
     uiMode = "quick_ask";
-    panel.classList.remove("is-hidden");
-    bubbleView.classList.add("is-hidden");
-    askView.classList.remove("is-hidden");
-    askStatus.classList.add("is-hidden");
+
+    if (!wasAlreadyExpanded) {
+      panel.classList.remove("is-open");
+      panel.classList.add("is-hidden");
+    }
     try {
-      await setPeekUiState("quick_ask", 88);
+      await setPeekUiState("quick_ask", 104);
     } catch {
       // Non-fatal
     }
-    window.setTimeout(() => askInput.focus(), 40);
+    if (seq !== transitionSeq) return;
+
+    panel.classList.add("is-ask-mode");
+    bubbleView.classList.add("is-hidden");
+    askView.classList.remove("is-hidden");
+    askStatus.classList.add("is-hidden");
+    panel.classList.remove("is-hidden");
+
+    await waitNextPaint();
+    if (seq !== transitionSeq) return;
+    panel.classList.add("is-open");
+    askInput.focus();
   };
 
   const showBubble = async (
@@ -237,27 +267,47 @@ async function initPeek(): Promise<void> {
     autoHideSecs: number,
     note?: string | null,
     playSfx = true,
+    skipResize = false,
   ) => {
     syncEmotion(emotion);
+    const seq = ++transitionSeq;
+    const wasAlreadyExpanded = !panel.classList.contains("is-hidden");
     uiMode = "bubble";
+
+    if (!wasAlreadyExpanded) {
+      panel.classList.remove("is-open");
+      panel.classList.add("is-hidden");
+    }
+
+    if (!skipResize) {
+      const approxLines = Math.max(1, Math.ceil(text.length / 40));
+      const heightHint = Math.min(220, Math.max(122, 86 + approxLines * 20 + (note ? 20 : 0)));
+      try {
+        await setPeekUiState("bubble", heightHint);
+      } catch {
+        // Non-fatal
+      }
+      if (seq !== transitionSeq) return;
+    }
+
+    bubbleText.classList.remove("is-updating");
+    void bubbleText.offsetWidth;
     bubbleText.textContent = text;
+    bubbleText.classList.add("is-updating");
     if (note) {
       bubbleNote.textContent = note;
       bubbleNote.classList.remove("is-hidden");
     } else {
       bubbleNote.classList.add("is-hidden");
     }
-    panel.classList.remove("is-hidden");
+    panel.classList.remove("is-ask-mode", "is-hidden");
     askView.classList.add("is-hidden");
     bubbleView.classList.remove("is-hidden");
 
-    const approxLines = Math.max(1, Math.ceil(text.length / 40));
-    const heightHint = Math.min(220, Math.max(122, 86 + approxLines * 20 + (note ? 20 : 0)));
-    try {
-      await setPeekUiState("bubble", heightHint);
-    } catch {
-      // Non-fatal
-    }
+    await waitNextPaint();
+    if (seq !== transitionSeq) return;
+    panel.classList.add("is-open");
+
     if (playSfx) {
       sfx.playBubbleChime(0, currentEmotion);
     }
@@ -342,7 +392,7 @@ async function initPeek(): Promise<void> {
     if (wasDragged) return;
 
     sfx.unlock();
-    if (uiMode === "quick_ask") {
+    if (uiMode !== "idle") {
       void enterIdle();
     } else {
       void enterQuickAsk();
@@ -354,7 +404,9 @@ async function initPeek(): Promise<void> {
   });
   openBtn.addEventListener("click", () => {
     clearDismissTimer();
+    transitionSeq += 1;
     uiMode = "idle";
+    panel.classList.remove("is-open", "is-ask-mode");
     panel.classList.add("is-hidden");
     void openMainFromPeek();
   });
@@ -385,7 +437,7 @@ async function initPeek(): Promise<void> {
 
   void listen<PeekBubbleEvent>("claudia://peek-bubble", (event) => {
     const p = event.payload;
-    void showBubble(p.text, p.emotion, p.auto_hide_secs, null, true);
+    void showBubble(p.text, p.emotion, p.auto_hide_secs, null, true, true);
   });
 
   void listen<EmotionChangedEvent>("claudia://emotion-changed", (event) => {
@@ -416,6 +468,19 @@ async function initPeek(): Promise<void> {
       void enterIdle();
     } else {
       void enterQuickAsk();
+    }
+  });
+
+  void listen<OverlayStateSnapshot>("claudia://overlay-changed", (event) => {
+    if (!event.payload.visible && uiMode !== "idle") {
+      clearDismissTimer();
+      transitionSeq += 1;
+      uiMode = "idle";
+      panel.classList.remove("is-open", "is-ask-mode");
+      panel.classList.add("is-hidden");
+      bubbleView.classList.add("is-hidden");
+      askView.classList.add("is-hidden");
+      askStatus.classList.add("is-hidden");
     }
   });
 

@@ -90,7 +90,7 @@ fn build_attachment_note(
     if let Some(clip) = clipboard {
         let len = clip.chars().count();
         if len > 0 {
-            notes.push(format!("Clipboard ({} kar)", len));
+            notes.push(format!("Clipboard ({} chars)", len));
         }
     }
     if notes.is_empty() {
@@ -147,7 +147,7 @@ pub async fn send_message(
         .map(str::to_string);
 
     if trimmed.is_empty() && clean_clipboard.is_none() && image.is_none() {
-        return Err("Pesan tidak boleh kosong.".to_string());
+        return Err("Message cannot be empty.".to_string());
     }
 
     extraction_state.mark_chat_activity();

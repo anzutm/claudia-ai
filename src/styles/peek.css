@@ -11,7 +11,8 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: transparent;
+  background: transparent !important;
+  box-shadow: none !important;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13.5px;
@@ -24,9 +25,8 @@ body {
   display: none !important;
 }
 
-button:focus-visible,
-input:focus-visible {
-  outline: 2px solid var(--accent);
+button:focus-visible {
+  outline: 1.5px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -39,17 +39,50 @@ input:focus-visible {
   justify-content: flex-end;
   gap: 10px;
   padding: 6px;
-  background: transparent;
+  background: transparent !important;
 }
 
-@keyframes peek-slide-in {
+@keyframes peek-panel-in {
   from {
     opacity: 0;
-    transform: translateX(8px);
+    transform: translateX(14px);
   }
   to {
     opacity: 1;
     transform: translateX(0);
+  }
+}
+
+@keyframes peek-text-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes peek-avatar-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.035);
+  }
+}
+
+@keyframes peek-ring-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.06);
   }
 }
 
@@ -59,13 +92,31 @@ input:focus-visible {
   max-width: 310px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 16px;
-  background: rgba(22, 22, 22, 0.88);
-  border: 1px solid var(--border-input);
-  box-shadow: 0 8px 24px var(--shadow-strong), inset 0 1px 0 var(--highlight);
-  animation: peek-slide-in 160ms ease-out;
+  border-radius: 18px;
+  background: rgba(20, 20, 20, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transform-origin: right center;
+  opacity: 0;
+  transform: translateX(12px);
+  pointer-events: none;
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.peek-panel.is-open {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.peek-panel.is-ask-mode {
+  min-height: 56px;
+  padding: 8px 10px;
+  border-radius: 28px;
 }
 
 .peek-bubble-text {
@@ -78,6 +129,10 @@ input:focus-visible {
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+}
+
+.peek-bubble-text.is-updating {
+  animation: peek-text-fade 220ms ease-out;
 }
 
 .peek-bubble-text::-webkit-scrollbar {
@@ -102,11 +157,11 @@ input:focus-visible {
 }
 
 .peek-action-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid var(--border-divider);
-  background: rgba(38, 38, 38, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(38, 38, 38, 0.8);
   color: var(--text-primary);
   font-family: inherit;
   font-size: 11.5px;
@@ -116,8 +171,8 @@ input:focus-visible {
 }
 
 .peek-action-btn:hover {
-  background: rgba(54, 54, 54, 0.92);
-  border-color: var(--border-input);
+  background: rgba(56, 56, 56, 0.92);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 .peek-action-btn-primary {
@@ -132,7 +187,7 @@ input:focus-visible {
 }
 
 .peek-action-btn-close {
-  width: 26px;
+  width: 28px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -149,14 +204,23 @@ input:focus-visible {
 .peek-ask-input {
   flex: 1;
   min-width: 0;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid var(--border-input);
-  background: rgba(14, 14, 14, 0.72);
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 12, 12, 0.72);
   color: var(--text-primary);
   font-family: inherit;
   font-size: 13px;
+  outline: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.peek-ask-input:focus,
+.peek-ask-input:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--avatar-ring-color) 28%, transparent);
 }
 
 .peek-ask-input::placeholder {
@@ -164,6 +228,8 @@ input:focus-visible {
 }
 
 .peek-ask-status {
+  margin-top: 4px;
+  padding: 0 6px;
   font-size: 11.5px;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -172,6 +238,7 @@ input:focus-visible {
 }
 
 .peek-avatar-btn {
+  position: relative;
   width: 56px;
   height: 56px;
   flex-shrink: 0;
@@ -179,23 +246,34 @@ input:focus-visible {
   border-radius: var(--radius-pill);
   border: 2px solid var(--avatar-ring-color);
   background: var(--bg-solid);
-  overflow: hidden;
+  overflow: visible;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 0 0 3px var(--avatar-glow-color), 0 4px 14px var(--shadow-soft);
-  transition: border-color var(--transition-ambient), box-shadow var(--transition-ambient),
-    transform var(--transition-fast);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  animation: peek-avatar-float 3.6s ease-in-out infinite;
+  transition: border-color var(--transition-ambient);
+}
+
+.peek-avatar-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--avatar-ring-color);
+  pointer-events: none;
+  animation: peek-ring-pulse 3.6s ease-in-out infinite;
 }
 
 .peek-avatar-btn:hover {
-  transform: scale(1.03);
+  animation-play-state: paused;
 }
 
 .peek-avatar-img {
   width: 100%;
   height: 100%;
+  border-radius: var(--radius-pill);
   object-fit: cover;
   display: block;
   pointer-events: none;
@@ -206,4 +284,13 @@ input:focus-visible {
   font-weight: 700;
   color: var(--accent);
   pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .peek-panel,
+  .peek-bubble-text.is-updating,
+  .peek-avatar-btn,
+  .peek-avatar-btn::after {
+    animation: none;
+  }
 }

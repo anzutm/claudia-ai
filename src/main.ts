@@ -745,6 +745,12 @@ async function bootstrap(): Promise<void> {
 
     activeSessionId = history.session_id;
     currentProviderSettings = providerSettings;
+    if (Number.isFinite(config.appearance.opacity)) {
+      const mainAlpha = Math.min(0.95, Math.max(0.25, config.appearance.opacity));
+      const sidebarAlpha = Math.min(0.95, mainAlpha + 0.06);
+      root.style.setProperty("--bg-main", `rgba(18, 18, 18, ${mainAlpha.toFixed(2)})`);
+      root.style.setProperty("--bg-sidebar", `rgba(24, 24, 24, ${sidebarAlpha.toFixed(2)})`);
+    }
     dynamicTintEnabled = config.appearance.dynamic_tint ?? true;
     sidebarController.setDynamicTintEnabled(dynamicTintEnabled);
     applyFocusSnapshot(focusSnapshot);

@@ -147,8 +147,8 @@ pub async fn execute_validated_action(
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|err| format!("Gagal membuka URL lewat xdg-open: {}", err))?;
-            Ok(format!("Tautan dibuka: {}", url))
+                .map_err(|err| format!("Failed to open URL via xdg-open: {}", err))?;
+            Ok(format!("Opened link: {}", url))
         }
         ValidatedAction::MediaControl { command, count } => {
             for idx in 0..count {
@@ -161,11 +161,11 @@ pub async fn execute_validated_action(
 
                 let output = tokio::time::timeout(ACTION_CLI_TIMEOUT, cmd.output())
                     .await
-                    .map_err(|_| "Perintah playerctl melebihi batas waktu.".to_string())?
-                    .map_err(|err| format!("Gagal menjalankan playerctl: {}", err))?;
+                    .map_err(|_| "playerctl command timed out.".to_string())?
+                    .map_err(|err| format!("Failed to run playerctl: {}", err))?;
 
                 if !output.status.success() {
-                    return Err("Tidak ada pemutar media aktif untuk dikontrol.".to_string());
+                    return Err("No active media player available to control.".to_string());
                 }
 
                 if idx + 1 < count {
@@ -173,9 +173,9 @@ pub async fn execute_validated_action(
                 }
             }
             if count > 1 {
-                Ok(format!("Kontrol media '{}' dijalankan {} kali.", command.label(), count))
+                Ok(format!("Media control '{}' executed {} times.", command.label(), count))
             } else {
-                Ok(format!("Kontrol media '{}' dijalankan.", command.label()))
+                Ok(format!("Media control '{}' executed.", command.label()))
             }
         }
         ValidatedAction::CopyToClipboard { text } => {
@@ -187,24 +187,24 @@ pub async fn execute_validated_action(
 
             let mut child = cmd
                 .spawn()
-                .map_err(|err| format!("Gagal menjalankan wl-copy: {}", err))?;
+                .map_err(|err| format!("Failed to run wl-copy: {}", err))?;
 
             if let Some(mut stdin) = child.stdin.take() {
                 stdin
                     .write_all(text.as_bytes())
                     .await
-                    .map_err(|err| format!("Gagal menulis teks ke wl-copy: {}", err))?;
+                    .map_err(|err| format!("Failed to write text to wl-copy: {}", err))?;
             }
 
             let status = tokio::time::timeout(ACTION_CLI_TIMEOUT, child.wait())
                 .await
-                .map_err(|_| "Penyalinan clipboard melebihi batas waktu.".to_string())?
-                .map_err(|err| format!("Gagal menyelesaikan wl-copy: {}", err))?;
+                .map_err(|_| "Clipboard copy timed out.".to_string())?
+                .map_err(|err| format!("Failed to finish wl-copy: {}", err))?;
 
             if !status.success() {
-                return Err("Gagal menyalin teks ke clipboard.".to_string());
+                return Err("Failed to copy text to clipboard.".to_string());
             }
-            Ok(format!("Tersalin ke clipboard ({} karakter).", text.chars().count()))
+            Ok(format!("Copied to clipboard ({} chars).", text.chars().count()))
         }
         ValidatedAction::SetFocusMode {
             enabled,
@@ -245,7 +245,7 @@ pub async fn execute_validated_action(
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(duration_mins as u64 * 60)).await;
 
-                let notice = format!("Timer selesai: {} ({} menit).", timer_label, duration_mins);
+                let notice = format!("Timer finished: {} ({} min).", timer_label, duration_mins);
 
                 let peek_session_id = if let Some(db_state) = app_clone.try_state::<DbState>() {
                     if let Ok(conn) = db_state.0.lock() {
@@ -314,32 +314,32 @@ pub async fn execute_validated_action(
             let result = match command {
                 PomodoroCommand::Start => run_qs_timer_ipc(&["pomodoro"])
                     .await
-                    .map(|_| "Sesi Pomodoro Lucid dimulai.".to_string()),
+                    .map(|_| "Lucid Pomodoro started.".to_string()),
                 PomodoroCommand::Stop => run_qs_timer_ipc(&["pomodoroStop"])
                     .await
-                    .map(|_| "Sesi Pomodoro Lucid dihentikan.".to_string()),
+                    .map(|_| "Lucid Pomodoro stopped.".to_string()),
                 PomodoroCommand::Skip => run_qs_timer_ipc(&["pomodoroSkip"])
                     .await
-                    .map(|_| "Fase Pomodoro Lucid dilewati.".to_string()),
+                    .map(|_| "Lucid Pomodoro phase skipped.".to_string()),
                 PomodoroCommand::Add => {
                     let mins_str = minutes.unwrap_or(5).to_string();
                     run_qs_timer_ipc(&["pomodoroAdd", &mins_str])
                         .await
-                        .map(|_| format!("Waktu Pomodoro Lucid ditambah {} menit.", mins_str))
+                        .map(|_| format!("Added {} min to Lucid Pomodoro.", mins_str))
                 }
                 PomodoroCommand::Status => run_qs_timer_ipc(&["status"]).await.map(|raw| {
                     let status = raw.trim();
                     if status.is_empty() {
-                        "Status timer Lucid: tidak diketahui".to_string()
+                        "Lucid timer status: unknown".to_string()
                     } else {
-                        format!("Status timer Lucid saat ini: {}", status)
+                        format!("Current Lucid timer status: {}", status)
                     }
                 }),
             };
 
             result.map_err(|err| {
                 format!(
-                    "Kontrol Pomodoro membutuhkan Lucid (Quickshell) berjalan ({}). Sebagai alternatif, kamu bisa pakai Mode Fokus atau timer biasa.",
+                    "Pomodoro control requires Lucid (Quickshell) running ({}). You can use Focus Mode or a regular timer instead.",
                     err
                 )
             })
@@ -380,7 +380,7 @@ pub async fn execute_validated_action(
                 )
             })?;
 
-            Ok(format!("Catatan disimpan: {}", target_path.display()))
+            Ok(format!("Note saved: {}", target_path.display()))
         }
         ValidatedAction::LaunchApp {
             desktop_id,

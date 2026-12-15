@@ -74,18 +74,18 @@ pub async fn update_provider_settings(
 ) -> Result<ProviderSettingsPayload, String> {
     let provider = payload.active_provider.trim().to_ascii_lowercase();
     if provider != "gemini" && provider != "openai_compat" {
-        return Err(format!("Provider '{}' tidak dikenal.", provider));
+        return Err(format!("Unknown provider '{}'.", provider));
     }
 
     let gemini_model = payload.gemini_model.trim().to_string();
     if provider == "gemini" && gemini_model.is_empty() {
-        return Err("Nama model Gemini tidak boleh kosong.".to_string());
+        return Err("Gemini model name cannot be empty.".to_string());
     }
 
     let openai_base_url = validate_http_url(&payload.openai_base_url)?;
     let openai_model = payload.openai_model.trim().to_string();
     if provider == "openai_compat" && openai_model.is_empty() {
-        return Err("Nama model OpenAI-compatible tidak boleh kosong.".to_string());
+        return Err("OpenAI-compatible model name cannot be empty.".to_string());
     }
 
     if payload.clear_openai_key.unwrap_or(false) {

@@ -38,7 +38,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: "claudia-frost".to_string(),
-            opacity: 0.86,
+            opacity: 0.50,
             dynamic_tint: true,
         }
     }
