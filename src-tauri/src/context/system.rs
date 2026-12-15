@@ -152,6 +152,102 @@ pub fn parse_sensors_json(raw: &str) -> (Option<f64>, Option<f64>) {
     (cpu_temp, gpu_temp)
 }
 
+fn read_hwmon_temp_from_dir(hwmon_dir: &Path, preferred_labels: &[&str]) -> Option<f64> {
+    let entries = fs::read_dir(hwmon_dir).ok()?;
+    let mut labeled_candidates: Vec<(String, f64)> = Vec::new();
+    let mut temp1: Option<f64> = None;
+    let mut any_temp: Option<f64> = None;
+
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let name_str = fname.to_string_lossy();
+        if !name_str.starts_with("temp") || !name_str.ends_with("_input") {
+            continue;
+        }
+        let raw = fs::read_to_string(entry.path()).ok()?;
+        let Ok(milli) = raw.trim().parse::<f64>() else {
+            continue;
+        };
+        let celsius = milli / 1000.0;
+        if celsius <= 0.0 || celsius >= 150.0 {
+            continue;
+        }
+
+        if name_str == "temp1_input" {
+            temp1 = Some(celsius);
+        }
+        if any_temp.is_none() {
+            any_temp = Some(celsius);
+        }
+
+        let label_file = name_str.replace("_input", "_label");
+        if let Ok(label) = fs::read_to_string(hwmon_dir.join(label_file)) {
+            labeled_candidates.push((label.trim().to_ascii_lowercase(), celsius));
+        }
+    }
+
+    for pref in preferred_labels {
+        let needle = pref.to_ascii_lowercase();
+        if let Some((_, temp)) = labeled_candidates
+            .iter()
+            .find(|(label, _)| label.contains(&needle))
+        {
+            return Some(*temp);
+        }
+    }
+
+    temp1.or(any_temp)
+}
+
+pub fn read_sysfs_hwmon_from_root(hwmon_root: &Path) -> (Option<f64>, Option<f64>) {
+    let Ok(entries) = fs::read_dir(hwmon_root) else {
+        return (None, None);
+    };
+
+    let mut cpu_temp: Option<f64> = None;
+    let mut gpu_temp: Option<f64> = None;
+
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(name_raw) = fs::read_to_string(dir.join("name")) else {
+            continue;
+        };
+        let lower = name_raw.trim().to_ascii_lowercase();
+
+        if cpu_temp.is_none()
+            && (lower.contains("coretemp")
+                || lower.contains("k10temp")
+                || lower.contains("zenpower")
+                || lower.contains("cpu")
+                || lower.contains("acpitz"))
+        {
+            cpu_temp = read_hwmon_temp_from_dir(
+                &dir,
+                &["Package id 0", "Tctl", "Tdie", "CPU"],
+            );
+        }
+
+        if gpu_temp.is_none()
+            && (lower.contains("amdgpu")
+                || lower.contains("nouveau")
+                || lower.contains("nvidia")
+                || lower.contains("i915")
+                || lower.contains("xe"))
+        {
+            gpu_temp = read_hwmon_temp_from_dir(&dir, &["edge", "junction"]);
+        }
+
+        if cpu_temp.is_some() && gpu_temp.is_some() {
+            break;
+        }
+    }
+
+    (cpu_temp, gpu_temp)
+}
+
 fn read_sysfs_thermal_fallback() -> Option<f64> {
     let thermal_dir = Path::new("/sys/class/thermal");
     let entries = fs::read_dir(thermal_dir).ok()?;
@@ -195,14 +291,23 @@ pub async fn read_system_stats_context() -> Option<SystemStatsContext> {
         .ok()
         .and_then(|raw| parse_proc_meminfo(&raw));
 
-    let (mut cpu_temp, gpu_temp) = match run_cmd_with_timeout("sensors", &["-j"], SENSORS_TIMEOUT).await
-    {
-        Some(raw_json) => parse_sensors_json(&raw_json),
-        None => (None, None),
-    };
+    // Sysfs-first: zero-subprocess read (<0.3ms) before falling back to `sensors -j`.
+    let (mut cpu_temp, mut gpu_temp) = read_sysfs_hwmon_from_root(Path::new("/sys/class/hwmon"));
 
     if cpu_temp.is_none() {
         cpu_temp = read_sysfs_thermal_fallback();
+    }
+
+    if cpu_temp.is_none() {
+        if let Some(raw_json) = run_cmd_with_timeout("sensors", &["-j"], SENSORS_TIMEOUT).await {
+            let (s_cpu, s_gpu) = parse_sensors_json(&raw_json);
+            if cpu_temp.is_none() {
+                cpu_temp = s_cpu;
+            }
+            if gpu_temp.is_none() {
+                gpu_temp = s_gpu;
+            }
+        }
     }
 
     if mem.is_none() && cpu_temp.is_none() && gpu_temp.is_none() {
@@ -249,5 +354,29 @@ Cached:         1048576 kB
         assert!((stats.total_gib - 8.0).abs() < 0.01);
         assert!((stats.used_gib - 4.0).abs() < 0.01);
         assert!((stats.used_percent - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parses_sysfs_hwmon_directory() {
+        let root =
+            std::env::temp_dir().join(format!("claudia-hwmon-test-{}", uuid::Uuid::new_v4()));
+        let cpu_dir = root.join("hwmon0");
+        let gpu_dir = root.join("hwmon1");
+        fs::create_dir_all(&cpu_dir).expect("cpu hwmon");
+        fs::create_dir_all(&gpu_dir).expect("gpu hwmon");
+
+        fs::write(cpu_dir.join("name"), "coretemp\n").expect("write name");
+        fs::write(cpu_dir.join("temp1_label"), "Package id 0\n").expect("write label");
+        fs::write(cpu_dir.join("temp1_input"), "54500\n").expect("write temp1");
+
+        fs::write(gpu_dir.join("name"), "amdgpu\n").expect("write gpu name");
+        fs::write(gpu_dir.join("temp1_label"), "edge\n").expect("write gpu label");
+        fs::write(gpu_dir.join("temp1_input"), "48000\n").expect("write gpu temp");
+
+        let (cpu, gpu) = read_sysfs_hwmon_from_root(&root);
+        assert_eq!(cpu, Some(54.5));
+        assert_eq!(gpu, Some(48.0));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

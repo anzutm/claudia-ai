@@ -13,9 +13,11 @@ mod tray;
 
 use actions::PendingActionStore;
 use config::{load_or_create_config, ConfigState};
+use context::AmbientContextCache;
 use focus::FocusState;
 use llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
 use memory::extractor::MemoryExtractionState;
+use memory::summarizer::SummarizationState;
 use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -48,7 +50,9 @@ pub fn run() {
             app.manage(FocusState::default());
             app.manage(PendingActionStore::default());
             app.manage(MemoryExtractionState::default());
+            app.manage(SummarizationState::default());
             app.manage(OllamaProcessManager::default());
+            app.manage(AmbientContextCache::default());
 
             if let Some(base_url) = startup_ollama_url {
                 let app_handle = app.handle().clone();
@@ -82,6 +86,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             config::get_config,
             config::get_config_path,
+            commands::bootstrap::bootstrap_app_state,
             commands::window::toggle_window,
             commands::window::hide_window,
             commands::window::show_window,
@@ -89,6 +94,8 @@ pub fn run() {
             commands::secrets::set_api_key,
             commands::secrets::clear_api_key,
             commands::chat::load_chat_history,
+            commands::chat::load_chat_history_including,
+            commands::chat::search_messages,
             commands::chat::send_message,
             commands::chat::reset_chat_session,
             commands::context::get_ambient_context_preview,
@@ -101,7 +108,11 @@ pub fn run() {
             commands::proactive::trigger_proactive_test,
             commands::memory::list_memories,
             commands::memory::add_memory,
+            commands::memory::update_memory,
             commands::memory::delete_memory,
+            commands::memory::deduplicate_memories,
+            commands::memory::get_session_summary,
+            commands::memory::clear_session_summary,
             commands::memory::extract_memories_now,
             commands::provider::get_provider_settings,
             commands::provider::list_local_ollama_models,

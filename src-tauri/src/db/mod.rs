@@ -18,6 +18,10 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), String> {
         "
         PRAGMA foreign_keys = ON;
         PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -8000;
 
         CREATE TABLE IF NOT EXISTS sessions (
             id TEXT PRIMARY KEY,
@@ -56,7 +60,108 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|err| format!("Failed to initialize SQLite schema: {}", err))?;
 
-    ensure_message_extra_columns(conn)
+    ensure_message_extra_columns(conn)?;
+    ensure_session_extra_columns(conn)?;
+    ensure_messages_fts(conn)
+}
+
+fn ensure_session_extra_columns(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .map_err(|err| format!("Failed to inspect sessions table schema: {}", err))?;
+
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|err| format!("Failed to read sessions columns: {}", err))?;
+
+    let mut has_summary = false;
+    let mut has_until_rowid = false;
+    let mut has_summary_updated = false;
+
+    for col in cols {
+        let name = col.map_err(|err| format!("Failed to decode session column name: {}", err))?;
+        match name.as_str() {
+            "summary" => has_summary = true,
+            "summarized_until_rowid" => has_until_rowid = true,
+            "summary_updated_at" => has_summary_updated = true,
+            _ => {}
+        }
+    }
+
+    if !has_summary {
+        conn.execute("ALTER TABLE sessions ADD COLUMN summary TEXT", [])
+            .map_err(|err| format!("Failed to migrate sessions.summary: {}", err))?;
+    }
+    if !has_until_rowid {
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN summarized_until_rowid INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|err| format!("Failed to migrate sessions.summarized_until_rowid: {}", err))?;
+    }
+    if !has_summary_updated {
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN summary_updated_at INTEGER",
+            [],
+        )
+        .map_err(|err| format!("Failed to migrate sessions.summary_updated_at: {}", err))?;
+    }
+
+    Ok(())
+}
+
+fn ensure_messages_fts(conn: &Connection) -> Result<(), String> {
+    let fts_existed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("Failed to check messages_fts existence: {}", err))?;
+
+    conn.execute_batch(
+        "
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+            content,
+            message_id UNINDEXED,
+            session_id UNINDEXED,
+            tokenize='unicode61'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai
+        AFTER INSERT ON messages
+        BEGIN
+            INSERT INTO messages_fts (rowid, content, message_id, session_id)
+            VALUES (new.rowid, new.content, new.id, new.session_id);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad
+        AFTER DELETE ON messages
+        BEGIN
+            DELETE FROM messages_fts WHERE rowid = old.rowid;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au
+        AFTER UPDATE OF content ON messages
+        BEGIN
+            DELETE FROM messages_fts WHERE rowid = old.rowid;
+            INSERT INTO messages_fts (rowid, content, message_id, session_id)
+            VALUES (new.rowid, new.content, new.id, new.session_id);
+        END;
+        ",
+    )
+    .map_err(|err| format!("Failed to initialize FTS5 chat search index: {}", err))?;
+
+    if fts_existed == 0 {
+        conn.execute(
+            "INSERT INTO messages_fts (rowid, content, message_id, session_id)
+             SELECT rowid, content, id, session_id FROM messages",
+            [],
+        )
+        .map_err(|err| format!("Failed to backfill messages_fts index: {}", err))?;
+    }
+
+    Ok(())
 }
 
 fn ensure_message_extra_columns(conn: &Connection) -> Result<(), String> {
@@ -191,5 +296,23 @@ mod tests {
             )
             .expect("check memories table");
         assert_eq!(memories_exists, 1);
+
+        let fts_backfilled: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'halo'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("check backfilled fts5 row");
+        assert_eq!(fts_backfilled, 1);
+
+        let summary_col_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'summarized_until_rowid'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("check summarized_until_rowid column");
+        assert_eq!(summary_col_exists, 1);
     }
 }

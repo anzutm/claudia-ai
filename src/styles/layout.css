@@ -57,6 +57,7 @@ textarea:focus-visible {
   border-right: 1px solid var(--border-divider);
   overflow-y: auto;
   z-index: 15;
+  transition: width 180ms ease, padding 180ms ease, border-color 180ms ease;
 }
 
 .app-sidebar::-webkit-scrollbar {
@@ -375,8 +376,8 @@ textarea:focus-visible {
   gap: 4px;
 }
 
-.sidebar-toggle-btn {
-  display: none;
+.icon-btn.sidebar-toggle-btn {
+  display: inline-flex;
 }
 
 /* Accessible Icon Buttons (min 44x44px) */
@@ -416,6 +417,11 @@ textarea:focus-visible {
 .icon-btn.is-focus-active {
   color: var(--mood-text);
   background: var(--mood-bg);
+}
+
+.icon-btn.is-sound-muted {
+  color: var(--text-muted);
+  opacity: 0.72;
 }
 
 .focus-timer-badge {
@@ -481,6 +487,8 @@ textarea:focus-visible {
   align-items: flex-start;
   gap: 12px;
   width: 100%;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 
 .message-group.is-claudia {
@@ -1421,9 +1429,202 @@ textarea:focus-visible {
   color: var(--text-primary);
 }
 
+/* M6 Memory Inspector, Rolling Summary & Chat Search */
+.modal-card-memory {
+  max-width: 540px;
+}
+
+.summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-divider);
+}
+
+.summary-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.summary-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-right: auto;
+}
+
+.summary-card-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  max-height: 84px;
+  overflow-y: auto;
+}
+
+.summary-card-body.is-empty {
+  color: var(--text-secondary);
+}
+
+.memory-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.memory-filter-input {
+  height: 38px;
+  font-size: 13px;
+}
+
+.memory-select-compact {
+  height: 34px;
+  padding: 0 8px;
+}
+
+.pill-btn-subtle {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-input);
+}
+
+.pill-btn-subtle:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.pill-btn-xs {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.memory-item-time {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.memory-action-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.memory-action-link:hover {
+  background: rgba(169, 184, 255, 0.14);
+}
+
+.memory-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-edit-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.search-results-list {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.search-hit-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-divider);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.search-hit-btn:hover {
+  border-color: var(--accent);
+  background: rgba(169, 184, 255, 0.1);
+}
+
+.search-hit-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.search-hit-sender {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.search-hit-sender.is-user {
+  color: var(--online-text);
+}
+
+.search-hit-time {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.search-hit-snippet {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.search-highlight-mark {
+  background: rgba(169, 184, 255, 0.28);
+  color: var(--text-primary);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.message-item.is-search-highlight .message-bubble {
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 0 4px rgba(169, 184, 255, 0.2);
+}
+
+/* Desktop collapsible sidebar (>= 900px) */
+@media (min-width: 900px) {
+  .sidebar-backdrop {
+    display: none !important;
+  }
+
+  .app-shell.is-sidebar-collapsed .app-sidebar {
+    width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    border-right-color: transparent;
+    overflow: hidden;
+  }
+}
+
 /* Collapsible Sidebar below 900px */
 @media (max-width: 899px) {
-  .sidebar-toggle-btn {
+  .icon-btn.sidebar-toggle-btn {
     display: inline-flex;
   }
 

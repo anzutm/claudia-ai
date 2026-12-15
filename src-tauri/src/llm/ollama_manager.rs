@@ -39,6 +39,7 @@ struct OllamaManifestJson {
 
 const OLLAMA_TAGS_URL: &str = "http://127.0.0.1:11434/api/tags";
 const HEALTH_CHECK_TIMEOUT_MS: u64 = 800;
+const HEALTH_CACHE_TTL_SECS: u64 = 15;
 const STARTUP_POLL_INTERVAL_MS: u64 = 250;
 const STARTUP_MAX_WAIT_SECS: u64 = 8;
 const STOP_GRACEFUL_TIMEOUT_SECS: u64 = 2;
@@ -63,8 +64,38 @@ pub fn is_local_ollama_url(base_url: &str) -> bool {
     host_port == "localhost:11434" || host_port == "127.0.0.1:11434"
 }
 
+#[derive(Default)]
+struct ManagedOllamaState {
+    child: Option<Child>,
+    last_healthy_at: Option<Instant>,
+}
+
+impl ManagedOllamaState {
+    fn refresh_child_liveness(&mut self) {
+        if let Some(existing) = self.child.as_mut() {
+            match existing.try_wait() {
+                Ok(Some(_)) | Err(_) => {
+                    self.child = None;
+                    self.last_healthy_at = None;
+                }
+                Ok(None) => {}
+            }
+        }
+    }
+
+    fn has_fresh_health(&self) -> bool {
+        self.last_healthy_at
+            .map(|checked| checked.elapsed() < Duration::from_secs(HEALTH_CACHE_TTL_SECS))
+            .unwrap_or(false)
+    }
+
+    fn mark_healthy(&mut self) {
+        self.last_healthy_at = Some(Instant::now());
+    }
+}
+
 pub struct OllamaProcessManager {
-    child: Mutex<Option<Child>>,
+    state: Mutex<ManagedOllamaState>,
     http_client: Client,
 }
 
@@ -72,11 +103,12 @@ impl Default for OllamaProcessManager {
     fn default() -> Self {
         let http_client = Client::builder()
             .timeout(Duration::from_millis(HEALTH_CHECK_TIMEOUT_MS))
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| Client::new());
 
         Self {
-            child: Mutex::new(None),
+            state: Mutex::new(ManagedOllamaState::default()),
             http_client,
         }
     }
@@ -95,22 +127,19 @@ impl OllamaProcessManager {
             return Ok(());
         }
 
-        let mut guard = self.child.lock().await;
+        let mut guard = self.state.lock().await;
+        guard.refresh_child_liveness();
 
-        if self.is_ollama_responding().await {
+        if guard.has_fresh_health() {
             return Ok(());
         }
 
-        if let Some(existing) = guard.as_mut() {
-            match existing.try_wait() {
-                Ok(Some(_)) | Err(_) => {
-                    *guard = None;
-                }
-                Ok(None) => {}
-            }
+        if self.is_ollama_responding().await {
+            guard.mark_healthy();
+            return Ok(());
         }
 
-        if guard.is_none() {
+        if guard.child.is_none() {
             eprintln!("[claudia][ollama] starting local 'ollama serve' with low-VRAM env...");
             let spawned = Command::new("ollama")
                 .arg("serve")
@@ -129,19 +158,21 @@ impl OllamaProcessManager {
                     _ => format!("Gagal menjalankan 'ollama serve': {}", err),
                 })?;
 
-            *guard = Some(spawned);
+            guard.child = Some(spawned);
         }
 
         let deadline = Instant::now() + Duration::from_secs(STARTUP_MAX_WAIT_SECS);
         while Instant::now() < deadline {
             if self.is_ollama_responding().await {
                 eprintln!("[claudia][ollama] local server is ready on 127.0.0.1:11434");
+                guard.mark_healthy();
                 return Ok(());
             }
 
-            if let Some(child) = guard.as_mut() {
+            if let Some(child) = guard.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
-                    *guard = None;
+                    guard.child = None;
+                    guard.last_healthy_at = None;
                     return Err(format!(
                         "Proses 'ollama serve' berhenti lebih awal (status: {}). Pastikan tidak ada konflik port 11434 atau masalah konfigurasi Ollama.",
                         status
@@ -160,8 +191,9 @@ impl OllamaProcessManager {
 
     pub async fn stop(&self) {
         let child = {
-            let mut guard = self.child.lock().await;
-            guard.take()
+            let mut guard = self.state.lock().await;
+            guard.last_healthy_at = None;
+            guard.child.take()
         };
 
         if let Some(mut child) = child {
@@ -171,8 +203,9 @@ impl OllamaProcessManager {
 
     pub fn stop_blocking(&self) {
         let child = {
-            let mut guard = self.child.blocking_lock();
-            guard.take()
+            let mut guard = self.state.blocking_lock();
+            guard.last_healthy_at = None;
+            guard.child.take()
         };
 
         if let Some(mut child) = child {

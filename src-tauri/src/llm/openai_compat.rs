@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -8,12 +9,10 @@ use tokio::time::sleep;
 
 use super::ollama_manager::is_local_ollama_url;
 use super::{
-    parse_claudia_reply, try_parse_claudia_reply, ClaudiaReply, LlmError, LlmProvider, LlmRequest,
-    MessageRole,
+    parse_claudia_reply, shared_llm_client, try_parse_claudia_reply, ClaudiaReply, Emotion,
+    LlmError, LlmProvider, LlmRequest, MessageRole,
 };
 
-const CONNECT_TIMEOUT_SECS: u64 = 10;
-const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_RETRIES: usize = 2;
 const DEFAULT_MAX_TOKENS: u32 = 1024;
 
@@ -24,17 +23,20 @@ pub struct OpenAiCompatibleProvider {
     api_key: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct StreamedBubbleChunk {
+    pub index: usize,
+    pub content: String,
+    pub emotion: String,
+}
+
 impl OpenAiCompatibleProvider {
     pub fn new(
         base_url: String,
         model: String,
         api_key: Option<String>,
     ) -> Result<Self, LlmError> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
-            .map_err(|err| LlmError::ProviderError(err.to_string()))?;
+        let client = shared_llm_client()?;
 
         Ok(Self {
             client,
@@ -45,6 +47,10 @@ impl OpenAiCompatibleProvider {
     }
 
     fn build_payload(&self, request: &LlmRequest) -> Value {
+        self.build_payload_with_stream(request, false)
+    }
+
+    fn build_payload_with_stream(&self, request: &LlmRequest, stream: bool) -> Value {
         let mut messages = vec![json!({
             "role": "system",
             "content": request.system_prompt
@@ -90,7 +96,7 @@ impl OpenAiCompatibleProvider {
             "temperature": request.temperature,
             "max_tokens": DEFAULT_MAX_TOKENS,
             "messages": messages,
-            "stream": false
+            "stream": stream
         });
 
         if is_local_ollama_url(&self.base_url) {
@@ -101,6 +107,214 @@ impl OpenAiCompatibleProvider {
         }
 
         payload
+    }
+
+    pub async fn generate_with_stream<F>(
+        &self,
+        request: &LlmRequest,
+        mut on_bubble: F,
+    ) -> Result<ClaudiaReply, LlmError>
+    where
+        F: FnMut(StreamedBubbleChunk) + Send,
+    {
+        let base = self.base_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Err(LlmError::ProviderError(
+                "Base URL OpenAI-compatible belum diatur.".to_string(),
+            ));
+        }
+        if self.model.trim().is_empty() {
+            return Err(LlmError::ProviderError(
+                "Model OpenAI-compatible belum diatur.".to_string(),
+            ));
+        }
+
+        let endpoint = format!("{}/chat/completions", base);
+        let payload = self.build_payload_with_stream(request, true);
+
+        for attempt in 0..=MAX_RETRIES {
+            let started = Instant::now();
+            eprintln!(
+                "[claudia][openai_compat] streaming request to '{}' (model '{}', attempt {}/{})",
+                endpoint,
+                self.model.trim(),
+                attempt + 1,
+                MAX_RETRIES + 1
+            );
+
+            let mut req_builder = self.client.post(&endpoint).json(&payload);
+            if let Some(key) = &self.api_key {
+                if !key.trim().is_empty() {
+                    req_builder = req_builder.bearer_auth(key.trim());
+                }
+            }
+
+            match req_builder.send().await {
+                Ok(mut resp) => {
+                    let status = resp.status();
+                    if !status.is_success() {
+                        eprintln!(
+                            "[claudia][openai_compat] stream HTTP {} in {}ms",
+                            status.as_u16(),
+                            started.elapsed().as_millis()
+                        );
+                        let body = resp.text().await.unwrap_or_default();
+                        let err = map_http_error(status, &body);
+                        let is_retryable =
+                            matches!(err, LlmError::RateLimited | LlmError::ServiceUnavailable);
+                        if is_retryable && attempt < MAX_RETRIES {
+                            sleep(Duration::from_millis(800 * (attempt as u64 + 1))).await;
+                            continue;
+                        }
+                        return Err(err);
+                    }
+
+                    let is_sse = resp
+                        .headers()
+                        .get(CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
+                        .unwrap_or(false);
+
+                    if !is_sse {
+                        let parsed: ChatCompletionResponse = resp
+                            .json()
+                            .await
+                            .map_err(|err| LlmError::ProviderError(err.to_string()))?;
+
+                        let choice = parsed.choices.and_then(|mut c| c.drain(..).next());
+                        let finish_reason = choice.as_ref().and_then(|c| c.finish_reason.clone());
+                        let text = choice
+                            .and_then(|c| c.message)
+                            .and_then(|m| m.content)
+                            .unwrap_or_default();
+
+                        if text.trim().is_empty() {
+                            return Err(LlmError::ProviderError(
+                                "Respons provider kosong".to_string(),
+                            ));
+                        }
+                        return resolve_completion_reply(&text, finish_reason.as_deref());
+                    }
+
+                    let mut line_buf: Vec<u8> = Vec::new();
+                    let mut accumulated = String::new();
+                    let mut finish_reason: Option<String> = None;
+                    let mut emitted_count = 0usize;
+                    let mut stream_done = false;
+
+                    while let Some(chunk) = resp
+                        .chunk()
+                        .await
+                        .map_err(|err| LlmError::Network(err.to_string()))?
+                    {
+                        line_buf.extend_from_slice(&chunk);
+
+                        while let Some(newline_pos) = line_buf.iter().position(|&b| b == b'\n') {
+                            let mut raw_line: Vec<u8> = line_buf.drain(..=newline_pos).collect();
+                            if matches!(raw_line.last(), Some(b'\n')) {
+                                raw_line.pop();
+                            }
+                            if matches!(raw_line.last(), Some(b'\r')) {
+                                raw_line.pop();
+                            }
+
+                            let line = String::from_utf8_lossy(&raw_line);
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() || !trimmed.starts_with("data:") {
+                                continue;
+                            }
+                            let data_part = trimmed["data:".len()..].trim();
+                            if data_part == "[DONE]" {
+                                stream_done = true;
+                                break;
+                            }
+
+                            if let Ok(chunk_json) =
+                                serde_json::from_str::<ChatCompletionStreamChunk>(data_part)
+                            {
+                                if let Some(choice) =
+                                    chunk_json.choices.and_then(|mut c| c.drain(..).next())
+                                {
+                                    if let Some(reason) = choice.finish_reason {
+                                        if !reason.is_empty() {
+                                            finish_reason = Some(reason);
+                                        }
+                                    }
+                                    if let Some(delta_text) =
+                                        choice.delta.and_then(|d| d.content)
+                                    {
+                                        accumulated.push_str(&delta_text);
+                                        let (emotion_opt, completed_bubbles) =
+                                            extract_completed_bubbles_from_partial_json(&accumulated);
+                                        let emotion_str = emotion_opt
+                                            .as_deref()
+                                            .map(|e| Emotion::from_str_lossy(e).as_str().to_string())
+                                            .unwrap_or_else(|| "neutral".to_string());
+
+                                        while emitted_count < completed_bubbles.len() {
+                                            let bubble_text = completed_bubbles[emitted_count].trim();
+                                            if !bubble_text.is_empty() {
+                                                on_bubble(StreamedBubbleChunk {
+                                                    index: emitted_count,
+                                                    content: bubble_text.to_string(),
+                                                    emotion: emotion_str.clone(),
+                                                });
+                                            }
+                                            emitted_count += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if stream_done {
+                            break;
+                        }
+                    }
+
+                    eprintln!(
+                        "[claudia][openai_compat] stream completed in {}ms (emitted={})",
+                        started.elapsed().as_millis(),
+                        emitted_count
+                    );
+
+                    if accumulated.trim().is_empty() {
+                        return Err(LlmError::ProviderError(
+                            "Respons provider kosong".to_string(),
+                        ));
+                    }
+
+                    return resolve_completion_reply(&accumulated, finish_reason.as_deref());
+                }
+                Err(err) => {
+                    let is_timeout = err.is_timeout();
+                    let is_connect = err.is_connect();
+                    let sanitized = err.without_url();
+                    let detail = format_error_chain(&sanitized);
+                    eprintln!(
+                        "[claudia][openai_compat] stream error (timeout={}, connect={}): {}",
+                        is_timeout, is_connect, detail
+                    );
+
+                    if is_timeout {
+                        return Err(LlmError::Timeout);
+                    }
+                    if is_connect {
+                        return Err(LlmError::Network(
+                            "Tidak dapat terhubung ke endpoint lokal. Pastikan server Ollama/OpenAI-compatible sedang berjalan.".to_string(),
+                        ));
+                    }
+                    if attempt < MAX_RETRIES {
+                        sleep(Duration::from_millis(800)).await;
+                        continue;
+                    }
+                    return Err(LlmError::Network(detail));
+                }
+            }
+        }
+
+        Err(LlmError::ServiceUnavailable)
     }
 
     async fn request_completion(&self, request: &LlmRequest) -> Result<RawCompletionOutput, LlmError> {
@@ -253,6 +467,168 @@ struct ChatCompletionError {
     message: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ChatCompletionStreamChunk {
+    choices: Option<Vec<ChatCompletionStreamChoice>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatCompletionStreamChoice {
+    delta: Option<ChatCompletionDelta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatCompletionDelta {
+    content: Option<String>,
+}
+
+fn scan_json_string_end(bytes: &[u8], open_quote_idx: usize) -> Option<usize> {
+    let mut i = open_quote_idx + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
+    let i = skip_ws(bytes, start);
+    if i >= bytes.len() {
+        return None;
+    }
+    match bytes[i] {
+        b'"' => scan_json_string_end(bytes, i).map(|end| end + 1),
+        b'{' | b'[' => {
+            let mut depth = 0i32;
+            let mut idx = i;
+            while idx < bytes.len() {
+                match bytes[idx] {
+                    b'"' => {
+                        idx = scan_json_string_end(bytes, idx)? + 1;
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        idx += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        idx += 1;
+                        if depth == 0 {
+                            return Some(idx);
+                        }
+                    }
+                    _ => idx += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let mut idx = i;
+            while idx < bytes.len() && !matches!(bytes[idx], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
+                idx += 1;
+            }
+            Some(idx)
+        }
+    }
+}
+
+pub fn extract_completed_bubbles_from_partial_json(raw: &str) -> (Option<String>, Vec<String>) {
+    let Some(obj_start) = raw.find('{') else {
+        return (None, Vec::new());
+    };
+    let slice = &raw[obj_start..];
+    let bytes = slice.as_bytes();
+    let mut i = skip_ws(bytes, 1);
+    let mut emotion: Option<String> = None;
+    let mut bubbles: Vec<String> = Vec::new();
+
+    while i < bytes.len() {
+        i = skip_ws(bytes, i);
+        if i >= bytes.len() || bytes[i] == b'}' {
+            break;
+        }
+        if bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if bytes[i] != b'"' {
+            break;
+        }
+
+        let Some(key_end) = scan_json_string_end(bytes, i) else {
+            break;
+        };
+        let key = serde_json::from_str::<String>(&slice[i..=key_end]).unwrap_or_default();
+        i = skip_ws(bytes, key_end + 1);
+        if i >= bytes.len() || bytes[i] != b':' {
+            break;
+        }
+        i = skip_ws(bytes, i + 1);
+        if i >= bytes.len() {
+            break;
+        }
+
+        if key == "emotion" && bytes[i] == b'"' {
+            let Some(val_end) = scan_json_string_end(bytes, i) else {
+                break;
+            };
+            if let Ok(decoded) = serde_json::from_str::<String>(&slice[i..=val_end]) {
+                emotion = Some(decoded);
+            }
+            i = val_end + 1;
+        } else if key == "bubbles" && bytes[i] == b'[' {
+            i += 1;
+            while i < bytes.len() {
+                i = skip_ws(bytes, i);
+                if i >= bytes.len() {
+                    break;
+                }
+                if bytes[i] == b',' {
+                    i += 1;
+                    continue;
+                }
+                if bytes[i] == b']' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] != b'"' {
+                    break;
+                }
+                let Some(item_end) = scan_json_string_end(bytes, i) else {
+                    break;
+                };
+                if let Ok(decoded) = serde_json::from_str::<String>(&slice[i..=item_end]) {
+                    bubbles.push(decoded);
+                }
+                i = item_end + 1;
+            }
+        } else {
+            let Some(next_i) = skip_json_value(bytes, i) else {
+                break;
+            };
+            i = next_i;
+        }
+    }
+
+    (emotion, bubbles)
+}
+
 fn format_error_chain(err: &reqwest::Error) -> String {
     let mut parts = vec![err.to_string()];
     let mut current = err.source();
@@ -361,5 +737,18 @@ mod tests {
         let reply = resolve_completion_reply(complete, Some("length"))
             .expect("valid JSON should parse even if finish_reason=length");
         assert_eq!(reply.bubbles, vec!["Hai Anzu!"]);
+    }
+
+    #[test]
+    fn extracts_completed_bubbles_from_partial_json_stream() {
+        let partial_1 = r#"{"emotion":"happy","bubbles":["Hai Anzu~","Lagi ng"#;
+        let (emo_1, b_1) = extract_completed_bubbles_from_partial_json(partial_1);
+        assert_eq!(emo_1.as_deref(), Some("happy"));
+        assert_eq!(b_1, vec!["Hai Anzu~"]);
+
+        let partial_2 = r#"{"emotion":"smug","bubbles":["Halo \"Anzu\"!","Cek [1] dan {2}"],"sticker":null"#;
+        let (emo_2, b_2) = extract_completed_bubbles_from_partial_json(partial_2);
+        assert_eq!(emo_2.as_deref(), Some("smug"));
+        assert_eq!(b_2, vec!["Halo \"Anzu\"!", "Cek [1] dan {2}"]);
     }
 }

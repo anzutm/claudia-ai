@@ -9,20 +9,19 @@ use tokio::process::Command;
 use tokio::time::sleep;
 
 use crate::config::ConfigState;
-use crate::context::{collect_ambient_context, run_cmd_with_timeout};
+use crate::context::collect_ambient_with_fullscreen;
 use crate::db::queries::{
-    get_active_session, get_last_message_timestamp, insert_message, load_recent_messages,
-    MessageRecord,
+    get_active_session, get_last_message_timestamp, insert_assistant_bubbles_batch,
+    load_recent_messages, MessageRecord,
 };
 use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::persona::{build_claudia_system_prompt, build_proactive_trigger_prompt};
 use crate::llm::{build_active_provider, Emotion, LlmMessage, LlmRequest, MessageRole};
 use crate::profile::{load_or_create_profile, UserProfile};
-use rules::{compute_night_key, parse_hyprctl_fullscreen, ProactiveEvalInput, ProactiveTracker, TriggerKind};
+use rules::{compute_night_key, ProactiveEvalInput, ProactiveTracker, TriggerKind};
 
 pub const EVENT_PROACTIVE_MESSAGE: &str = "claudia://proactive-message";
-const HYPR_FULLSCREEN_TIMEOUT: Duration = Duration::from_millis(1500);
 const NOTIFY_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,13 +37,6 @@ fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-async fn check_hyprland_fullscreen() -> bool {
-    let Some(raw) = run_cmd_with_timeout("hyprctl", &["activewindow", "-j"], HYPR_FULLSCREEN_TIMEOUT).await else {
-        return false;
-    };
-    parse_hyprctl_fullscreen(&raw)
 }
 
 async fn send_desktop_notification(title: &str, body: &str) {
@@ -156,27 +148,18 @@ pub async fn dispatch_proactive_trigger(
 
     let emotion_str = emotion.as_str().to_string();
     let saved_messages = {
-        let conn = db_state
+        let mut conn = db_state
             .0
             .lock()
             .map_err(|_| "Database lock poisoned".to_string())?;
-        let mut items = Vec::with_capacity(bubbles.len());
-        for bubble in &bubbles {
-            let saved = insert_message(
-                &conn,
-                &session_id,
-                "assistant",
-                Some("claudia"),
-                bubble,
-                Some(&emotion_str),
-                None,
-                None,
-                false,
-                None,
-            )?;
-            items.push(saved);
-        }
-        items
+        insert_assistant_bubbles_batch(
+            &mut conn,
+            &session_id,
+            Some("claudia"),
+            &bubbles,
+            Some(&emotion_str),
+            None,
+        )?
     };
 
     let event = ProactiveMessageEvent {
@@ -241,17 +224,11 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                 continue;
             }
 
-            let is_fullscreen = if proactive_cfg.pause_on_fullscreen {
-                check_hyprland_fullscreen().await
-            } else {
-                false
-            };
+            let (snapshot, is_fullscreen) = collect_ambient_with_fullscreen(&context_cfg).await;
 
             if proactive_cfg.pause_on_fullscreen && is_fullscreen {
                 continue;
             }
-
-            let snapshot = collect_ambient_context(&context_cfg).await;
             let last_message_ms = app.try_state::<DbState>().and_then(|db| {
                 let conn = db.0.lock().ok()?;
                 let session = get_active_session(&conn).ok()?;

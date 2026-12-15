@@ -44,6 +44,31 @@ pub struct MemoryItem {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SessionSummaryInfo {
+    pub session_id: String,
+    pub summary: Option<String>,
+    pub summarized_until_rowid: i64,
+    pub summary_updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SearchMessageHit {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content_snippet: String,
+    pub emotion: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OverflowMessageRow {
+    pub rowid: i64,
+    pub role: String,
+    pub content: String,
+}
+
 pub fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -126,7 +151,7 @@ pub fn load_recent_messages(
     session_id: &str,
     limit: usize,
 ) -> Result<Vec<MessageRecord>, String> {
-    let clamped_limit = limit.clamp(1, 200) as i64;
+    let clamped_limit = limit.clamp(1, 500) as i64;
 
     let mut stmt = conn
         .prepare(
@@ -196,6 +221,292 @@ pub fn load_recent_messages(
 
     items.reverse();
     Ok(items)
+}
+
+pub fn load_messages_including_target(
+    conn: &Connection,
+    session_id: &str,
+    target_message_id: &str,
+    default_limit: usize,
+) -> Result<Vec<MessageRecord>, String> {
+    let target_pos: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT created_at, rowid FROM messages WHERE id = ?1 AND session_id = ?2",
+            params![target_message_id, session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| format!("Failed to locate target message: {}", err))?;
+
+    let Some((target_created_at, target_rowid)) = target_pos else {
+        return Err("Pesan target tidak ditemukan di sesi aktif.".to_string());
+    };
+
+    let newer_or_equal: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE session_id = ?1
+               AND (created_at > ?2 OR (created_at = ?2 AND rowid >= ?3))",
+            params![session_id, target_created_at, target_rowid],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("Failed to count newer messages: {}", err))?;
+
+    let needed = (newer_or_equal.max(1) as usize + 12).clamp(default_limit.max(50), 500);
+    load_recent_messages(conn, session_id, needed)
+}
+
+fn build_safe_fts5_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split_whitespace()
+        .map(|part| part.replace('"', "").trim().to_string())
+        .filter(|part| !part.is_empty())
+        .take(12)
+        .collect();
+
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let formatted: Vec<String> = tokens
+        .into_iter()
+        .map(|tok| format!("\"{}\"*", tok))
+        .collect();
+    Some(formatted.join(" "))
+}
+
+fn make_search_snippet(content: &str, query: &str, max_chars: usize) -> String {
+    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower_norm = normalized.to_ascii_lowercase();
+    let first_word = query
+        .split_whitespace()
+        .next()
+        .map(|w| w.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if !first_word.is_empty() {
+        if let Some(byte_pos) = lower_norm.find(&first_word) {
+            let char_idx = normalized[..byte_pos].chars().count();
+            let start_char = char_idx.saturating_sub(36);
+            let total_chars = normalized.chars().count();
+            let slice: String = normalized
+                .chars()
+                .skip(start_char)
+                .take(max_chars)
+                .collect();
+            let prefix = if start_char > 0 { "…" } else { "" };
+            let suffix = if start_char + max_chars < total_chars {
+                "…"
+            } else {
+                ""
+            };
+            return format!("{}{}{}", prefix, slice, suffix);
+        }
+    }
+
+    build_snippet(&normalized, max_chars)
+}
+
+pub fn search_messages_in_session(
+    conn: &Connection,
+    session_id: &str,
+    raw_query: &str,
+    limit: usize,
+) -> Result<Vec<SearchMessageHit>, String> {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let clamped_limit = limit.clamp(1, 50) as i64;
+
+    if let Some(fts_query) = build_safe_fts5_query(trimmed) {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT m.id, m.session_id, m.role, m.content, m.emotion, m.created_at
+             FROM messages_fts f
+             JOIN messages m ON m.rowid = f.rowid
+             WHERE messages_fts MATCH ?1 AND m.session_id = ?2
+             ORDER BY m.created_at DESC, m.rowid DESC
+             LIMIT ?3",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![fts_query, session_id, clamped_limit], |row| {
+                let content: String = row.get(3)?;
+                Ok(SearchMessageHit {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content_snippet: make_search_snippet(&content, trimmed, 140),
+                    emotion: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            }) {
+                let mut hits = Vec::new();
+                for item in rows {
+                    hits.push(item.map_err(|err| format!("Failed to read search hit: {}", err))?);
+                }
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+
+    let escaped_like = trimmed
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let pattern = format!("%{}%", escaped_like);
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, session_id, role, content, emotion, created_at
+             FROM messages
+             WHERE session_id = ?1 AND content LIKE ?2 ESCAPE '\\'
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?3",
+        )
+        .map_err(|err| format!("Failed to prepare fallback search query: {}", err))?;
+
+    let rows = stmt
+        .query_map(params![session_id, pattern, clamped_limit], |row| {
+            let content: String = row.get(3)?;
+            Ok(SearchMessageHit {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content_snippet: make_search_snippet(&content, trimmed, 140),
+                emotion: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })
+        .map_err(|err| format!("Failed to execute chat search: {}", err))?;
+
+    let mut hits = Vec::new();
+    for item in rows {
+        hits.push(item.map_err(|err| format!("Failed to decode search hit: {}", err))?);
+    }
+    Ok(hits)
+}
+
+pub fn get_session_summary(conn: &Connection, session_id: &str) -> Result<SessionSummaryInfo, String> {
+    conn.query_row(
+        "SELECT id, summary, summarized_until_rowid, summary_updated_at
+         FROM sessions
+         WHERE id = ?1",
+        params![session_id],
+        |row| {
+            Ok(SessionSummaryInfo {
+                session_id: row.get(0)?,
+                summary: row.get(1)?,
+                summarized_until_rowid: row.get(2)?,
+                summary_updated_at: row.get(3)?,
+            })
+        },
+    )
+    .map_err(|err| format!("Failed to load session summary: {}", err))
+}
+
+pub fn save_session_summary(
+    conn: &Connection,
+    session_id: &str,
+    summary: &str,
+    summarized_until_rowid: i64,
+) -> Result<SessionSummaryInfo, String> {
+    let now = now_epoch_ms();
+    conn.execute(
+        "UPDATE sessions
+         SET summary = ?1, summarized_until_rowid = ?2, summary_updated_at = ?3
+         WHERE id = ?4",
+        params![summary, summarized_until_rowid, now, session_id],
+    )
+    .map_err(|err| format!("Failed to save session summary: {}", err))?;
+
+    get_session_summary(conn, session_id)
+}
+
+pub fn clear_session_summary_by_id(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<SessionSummaryInfo, String> {
+    conn.execute(
+        "UPDATE sessions
+         SET summary = NULL, summarized_until_rowid = 0, summary_updated_at = NULL
+         WHERE id = ?1",
+        params![session_id],
+    )
+    .map_err(|err| format!("Failed to reset session summary: {}", err))?;
+
+    get_session_summary(conn, session_id)
+}
+
+pub fn load_unsummarized_overflow_messages(
+    conn: &Connection,
+    session_id: &str,
+    active_window_limit: usize,
+) -> Result<(Vec<OverflowMessageRow>, i64), String> {
+    let keep = active_window_limit.max(1) as i64;
+    let cutoff_rowid: Option<i64> = conn
+        .query_row(
+            "SELECT MIN(rowid) FROM (
+                SELECT rowid FROM messages
+                WHERE session_id = ?1
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?2
+             )",
+            params![session_id, keep],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("Failed to compute sliding window cutoff: {}", err))?
+        .flatten();
+
+    let Some(cutoff) = cutoff_rowid else {
+        return Ok((Vec::new(), 0));
+    };
+
+    let active_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND rowid >= ?2",
+            params![session_id, cutoff],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("Failed to count active window messages: {}", err))?;
+
+    if active_count < keep {
+        return Ok((Vec::new(), 0));
+    }
+
+    let info = get_session_summary(conn, session_id)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT rowid, role, content
+             FROM messages
+             WHERE session_id = ?1
+               AND rowid < ?2
+               AND rowid > ?3
+             ORDER BY rowid ASC",
+        )
+        .map_err(|err| format!("Failed to prepare overflow messages query: {}", err))?;
+
+    let rows = stmt
+        .query_map(params![session_id, cutoff, info.summarized_until_rowid], |row| {
+            Ok(OverflowMessageRow {
+                rowid: row.get(0)?,
+                role: row.get(1)?,
+                content: row.get(2)?,
+            })
+        })
+        .map_err(|err| format!("Failed to query overflow messages: {}", err))?;
+
+    let mut items = Vec::new();
+    let mut max_rowid = info.summarized_until_rowid;
+    for row in rows {
+        let item = row.map_err(|err| format!("Failed to decode overflow message: {}", err))?;
+        if item.rowid > max_rowid {
+            max_rowid = item.rowid;
+        }
+        items.push(item);
+    }
+
+    Ok((items, max_rowid))
 }
 
 pub fn get_reply_preview(
@@ -289,6 +600,81 @@ pub fn insert_message(
     })
 }
 
+pub fn insert_assistant_bubbles_batch(
+    conn: &mut Connection,
+    session_id: &str,
+    character_id: Option<&str>,
+    bubbles: &[String],
+    emotion: Option<&str>,
+    sticker: Option<&str>,
+) -> Result<Vec<MessageRecord>, String> {
+    if bubbles.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let tx = conn
+        .transaction()
+        .map_err(|err| format!("Failed to start SQLite transaction: {}", err))?;
+
+    let base_now = now_epoch_ms();
+    let last_idx = bubbles.len().saturating_sub(1);
+    let mut saved = Vec::with_capacity(bubbles.len());
+
+    {
+        let mut insert_stmt = tx
+            .prepare(
+                "INSERT INTO messages (id, session_id, role, character_id, content, emotion, sticker, reply_to_id, has_image, attachment_note, created_at)
+                 VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, ?6, NULL, 0, NULL, ?7)",
+            )
+            .map_err(|err| format!("Failed to prepare batch message insert: {}", err))?;
+
+        for (idx, bubble) in bubbles.iter().enumerate() {
+            let id = Uuid::new_v4().to_string();
+            let created_at = base_now + idx as i64;
+            let bubble_sticker = if idx == last_idx { sticker } else { None };
+
+            insert_stmt
+                .execute(params![
+                    id,
+                    session_id,
+                    character_id,
+                    bubble,
+                    emotion,
+                    bubble_sticker,
+                    created_at
+                ])
+                .map_err(|err| format!("Failed to insert assistant bubble: {}", err))?;
+
+            saved.push(MessageRecord {
+                id,
+                session_id: session_id.to_string(),
+                role: "assistant".to_string(),
+                character_id: character_id.map(str::to_string),
+                content: bubble.clone(),
+                emotion: emotion.map(str::to_string),
+                sticker: bubble_sticker.map(str::to_string),
+                reply_to_id: None,
+                reply_to_preview: None,
+                has_image: false,
+                attachment_note: None,
+                created_at,
+            });
+        }
+    }
+
+    let final_ts = base_now + last_idx as i64;
+    tx.execute(
+        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+        params![final_ts, session_id],
+    )
+    .map_err(|err| format!("Failed to update session timestamp: {}", err))?;
+
+    tx.commit()
+        .map_err(|err| format!("Failed to commit assistant bubbles transaction: {}", err))?;
+
+    Ok(saved)
+}
+
 pub fn delete_message_by_id(conn: &Connection, message_id: &str) -> Result<(), String> {
     conn.execute("DELETE FROM messages WHERE id = ?1", params![message_id])
         .map_err(|err| format!("Failed to rollback message: {}", err))?;
@@ -367,17 +753,23 @@ pub fn insert_memory(
 pub fn update_memory(
     conn: &Connection,
     id: &str,
+    category: &str,
     content: &str,
     importance: u8,
 ) -> Result<MemoryItem, String> {
     let now = now_epoch_ms();
     let clamped_importance = importance.clamp(1, 5);
 
-    conn.execute(
-        "UPDATE memories SET content = ?1, importance = ?2, updated_at = ?3 WHERE id = ?4",
-        params![content, clamped_importance as i64, now, id],
-    )
-    .map_err(|err| format!("Failed to update memory: {}", err))?;
+    let affected = conn
+        .execute(
+            "UPDATE memories SET category = ?1, content = ?2, importance = ?3, updated_at = ?4 WHERE id = ?5",
+            params![category, content, clamped_importance as i64, now, id],
+        )
+        .map_err(|err| format!("Failed to update memory: {}", err))?;
+
+    if affected == 0 {
+        return Err("Memori tidak ditemukan.".to_string());
+    }
 
     conn.query_row(
         "SELECT id, category, content, importance, created_at, updated_at
@@ -407,4 +799,133 @@ pub fn delete_memory_by_id(conn: &Connection, id: &str) -> Result<(), String> {
         return Err("Memori tidak ditemukan.".to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::run_migrations;
+
+    #[test]
+    fn inserts_assistant_bubbles_in_single_transaction() {
+        let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
+        run_migrations(&conn).expect("migrations");
+        let session = create_session(&conn, "Batch Test").expect("session");
+
+        let bubbles = vec![
+            "Bubble pertama".to_string(),
+            "Bubble kedua".to_string(),
+            "Bubble ketiga".to_string(),
+        ];
+
+        let saved = insert_assistant_bubbles_batch(
+            &mut conn,
+            &session.id,
+            Some("claudia"),
+            &bubbles,
+            Some("happy"),
+            Some("cheer"),
+        )
+        .expect("batch insert should succeed");
+
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[0].sticker, None);
+        assert_eq!(saved[1].sticker, None);
+        assert_eq!(saved[2].sticker.as_deref(), Some("cheer"));
+
+        let loaded = load_recent_messages(&conn, &session.id, 10).expect("load");
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].content, "Bubble pertama");
+        assert_eq!(loaded[2].content, "Bubble ketiga");
+    }
+
+    #[test]
+    fn searches_active_session_with_fts5_and_handles_special_chars() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        run_migrations(&conn).expect("migrations");
+        let s1 = create_session(&conn, "Sesi Aktif").expect("s1");
+        let s2 = create_session(&conn, "Sesi Lama").expect("s2");
+
+        insert_message(
+            &conn,
+            &s2.id,
+            "user",
+            None,
+            "borrow checker di sesi lama",
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .expect("old msg");
+
+        insert_message(
+            &conn,
+            &s1.id,
+            "user",
+            None,
+            "error borrow-checker Rust di CachyOS",
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .expect("active msg");
+
+        let hits = search_messages_in_session(&conn, &s1.id, "borrow-checker", 10)
+            .expect("search should succeed");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, s1.id);
+        assert!(hits[0].content_snippet.contains("borrow-checker"));
+
+        let empty_hits =
+            search_messages_in_session(&conn, &s1.id, "\"unclosed *:", 10).expect("safe query");
+        assert!(empty_hits.is_empty());
+    }
+
+    #[test]
+    fn tracks_overflow_by_rowid_even_when_timestamps_match() {
+        let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
+        run_migrations(&conn).expect("migrations");
+        let s1 = create_session(&conn, "Overflow Test").expect("s1");
+
+        // Insert 3 bubbles in one batch (adjacent rowids) and 2 more messages.
+        insert_assistant_bubbles_batch(
+            &mut conn,
+            &s1.id,
+            Some("claudia"),
+            &[
+                "Satu".to_string(),
+                "Dua".to_string(),
+                "Tiga".to_string(),
+            ],
+            Some("happy"),
+            None,
+        )
+        .expect("batch");
+        insert_message(&conn, &s1.id, "user", None, "Empat", None, None, None, false, None)
+            .expect("m4");
+        insert_message(&conn, &s1.id, "user", None, "Lima", None, None, None, false, None)
+            .expect("m5");
+
+        let (overflow, max_rowid) =
+            load_unsummarized_overflow_messages(&conn, &s1.id, 2).expect("overflow");
+        assert_eq!(overflow.len(), 3);
+        assert_eq!(overflow[0].content, "Satu");
+        assert_eq!(overflow[2].content, "Tiga");
+
+        let saved = save_session_summary(&conn, &s1.id, "Ringkasan awal", max_rowid)
+            .expect("save summary");
+        assert_eq!(saved.summarized_until_rowid, max_rowid);
+
+        let (overflow_after, _) =
+            load_unsummarized_overflow_messages(&conn, &s1.id, 2).expect("after summary");
+        assert!(overflow_after.is_empty());
+
+        let cleared = clear_session_summary_by_id(&conn, &s1.id).expect("clear");
+        assert!(cleared.summary.is_none());
+        assert_eq!(cleared.summarized_until_rowid, 0);
+    }
 }

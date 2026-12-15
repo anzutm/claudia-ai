@@ -1,4 +1,5 @@
 use chrono::{DateTime, Duration as ChronoDuration, Local, Timelike};
+#[cfg(test)]
 use serde_json::Value;
 
 use crate::config::ProactiveConfig;
@@ -77,6 +78,7 @@ pub fn is_in_late_night_window(hour: u8, start_hour: u8, end_hour: u8) -> bool {
     }
 }
 
+#[cfg(test)]
 pub fn parse_hyprctl_fullscreen(raw_json: &str) -> bool {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_json) else {
         return false;

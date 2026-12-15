@@ -2,6 +2,9 @@ import type { FocusSnapshot } from "../lib/ipc";
 
 export interface HeaderActions {
   onToggleSidebar: () => void;
+  onOpenSearch: () => void;
+  onOpenMemory: () => void;
+  onToggleSound: () => void;
   onToggleFocus: (indefinite: boolean) => void;
   onResetSession: () => void;
   onOpenApiKey: () => void;
@@ -12,8 +15,19 @@ export interface HeaderController {
   element: HTMLElement;
   setApiKeyConfigured: (configured: boolean) => void;
   setFocusState: (state: FocusSnapshot) => void;
+  setSoundMuted: (muted: boolean) => void;
   setBusy: (busy: boolean) => void;
 }
+
+const SOUND_ON_ICON = `<svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3 6.2h2.4L8.8 3.5v9L5.4 9.8H3a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+  <path d="M11 5.6a3.4 3.4 0 0 1 0 4.8M12.9 3.9a5.8 5.8 0 0 1 0 8.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+</svg>`;
+
+const SOUND_MUTED_ICON = `<svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+  <path d="M3 6.2h2.4L8.8 3.5v9L5.4 9.8H3a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>
+  <path d="M11 6l3 4M14 6l-3 4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+</svg>`;
 
 function createActionButton(
   title: string,
@@ -50,7 +64,7 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
   left.setAttribute("data-tauri-drag-region", "");
 
   const sidebarToggleBtn = createActionButton(
-    "Buka atau tutup sidebar",
+    "Tampilkan atau sembunyikan sidebar",
     "Toggle sidebar",
     `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
       <path d="M3 5h12M3 9h12M3 13h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -68,6 +82,34 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
 
   const actions = document.createElement("div");
   actions.className = "chat-header-actions";
+
+  const searchBtn = createActionButton(
+    "Cari riwayat chat (Ctrl+F)",
+    "Cari riwayat chat",
+    `<svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>`,
+    () => actionsConfig.onOpenSearch(),
+  );
+
+  const memoryBtn = createActionButton(
+    "Memori & Ringkasan Claudia",
+    "Buka Memori Claudia",
+    `<svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M5.5 3.2A2.3 2.3 0 0 0 3.2 5.5v5A2.3 2.3 0 0 0 5.5 12.8h.5V3.2h-.5ZM10.5 3.2a2.3 2.3 0 0 1 2.3 2.3v5a2.3 2.3 0 0 1-2.3 2.3H10V3.2h.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M6 6.2h4M6 9.8h4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+    </svg>`,
+    () => actionsConfig.onOpenMemory(),
+  );
+
+  const soundBtn = createActionButton(
+    "Suara notifikasi: aktif (klik untuk bisukan)",
+    "Toggle suara notifikasi",
+    SOUND_ON_ICON,
+    () => actionsConfig.onToggleSound(),
+  );
+  soundBtn.setAttribute("aria-pressed", "true");
 
   const focusBtn = createActionButton(
     "Mode Fokus: nonaktif (Klik: 25 menit · Shift+Klik: tanpa batas)",
@@ -117,7 +159,7 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
     () => actionsConfig.onHide(),
   );
 
-  actions.append(focusBtn, resetBtn, keyBtn, hideBtn);
+  actions.append(searchBtn, memoryBtn, soundBtn, focusBtn, resetBtn, keyBtn, hideBtn);
   header.append(left, actions);
 
   return {
@@ -146,6 +188,18 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
         focusBadge.textContent = "";
         focusBtn.title = "Mode Fokus aktif — klik untuk matikan";
       }
+    },
+    setSoundMuted(muted: boolean) {
+      soundBtn.innerHTML = muted ? SOUND_MUTED_ICON : SOUND_ON_ICON;
+      soundBtn.classList.toggle("is-sound-muted", muted);
+      soundBtn.setAttribute("aria-pressed", String(!muted));
+      soundBtn.title = muted
+        ? "Suara notifikasi: bisu (klik untuk aktifkan)"
+        : "Suara notifikasi: aktif (klik untuk bisukan)";
+      soundBtn.setAttribute(
+        "aria-label",
+        muted ? "Aktifkan suara notifikasi" : "Bisukan suara notifikasi",
+      );
     },
     setBusy(busy: boolean) {
       resetBtn.disabled = busy;

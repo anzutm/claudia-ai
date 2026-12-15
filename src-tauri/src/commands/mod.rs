@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod bootstrap;
 pub mod chat;
 pub mod context;
 pub mod focus;

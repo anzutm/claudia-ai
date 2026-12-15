@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 use crate::config::ConfigState;
 use crate::context::clipboard::{read_wl_clipboard, ClipboardPayload};
 use crate::context::screenshot::{capture_wayland_screenshot, ScreenshotCapture};
-use crate::context::{collect_ambient_context, LinuxContextSnapshot};
+use crate::context::{AmbientContextCache, LinuxContextSnapshot};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AmbientContextPreview {
@@ -15,7 +15,10 @@ pub struct AmbientContextPreview {
     pub snapshot: LinuxContextSnapshot,
 }
 
-fn summarize_snapshot(enabled: bool, snapshot: LinuxContextSnapshot) -> AmbientContextPreview {
+pub(crate) fn summarize_snapshot(
+    enabled: bool,
+    snapshot: LinuxContextSnapshot,
+) -> AmbientContextPreview {
     let mpris_summary = snapshot.mpris.as_ref().map(|m| {
         if m.artist.is_empty() {
             m.title.clone()
@@ -60,10 +63,14 @@ fn summarize_snapshot(enabled: bool, snapshot: LinuxContextSnapshot) -> AmbientC
 
 #[tauri::command]
 pub async fn get_ambient_context_preview(
+    force_refresh: Option<bool>,
     config_state: State<'_, ConfigState>,
+    context_cache: State<'_, AmbientContextCache>,
 ) -> Result<AmbientContextPreview, String> {
     let context_cfg = config_state.snapshot()?.context;
-    let snapshot = collect_ambient_context(&context_cfg).await;
+    let snapshot = context_cache
+        .get_or_collect(&context_cfg, force_refresh.unwrap_or(false))
+        .await;
     Ok(summarize_snapshot(context_cfg.enabled, snapshot))
 }
 

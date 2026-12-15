@@ -35,6 +35,7 @@ export function createSidebar(callbacks: SidebarCallbacks): SidebarController {
   avatarImg.className = "sidebar-avatar-img";
   avatarImg.src = "/avatar/claudia.jpg";
   avatarImg.alt = "Claudia (Dia Viekone)";
+  avatarImg.decoding = "async";
   avatarImg.setAttribute("data-tauri-drag-region", "");
 
   const monogram = document.createElement("span");

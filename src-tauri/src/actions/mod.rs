@@ -1,4 +1,5 @@
 pub mod validator;
+pub mod web_search;
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -12,16 +13,18 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::config::ActionsConfig;
+use crate::context::clipboard::read_wl_clipboard;
 use crate::db::queries::{get_active_session, insert_message};
 use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
 use crate::llm::ToolRequest;
 use crate::proactive::{ProactiveMessageEvent, EVENT_PROACTIVE_MESSAGE};
 use tauri::Emitter;
-use validator::{validate_tool_request, ValidatedAction};
+use validator::{validate_tool_request, PomodoroCommand, ValidatedAction};
 
 const ACTION_EXPIRY_SECS: i64 = 600;
 const ACTION_CLI_TIMEOUT: Duration = Duration::from_secs(2);
+const READ_CLIPBOARD_TOOL_MAX_CHARS: usize = 2500;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingActionPayload {
@@ -224,6 +227,14 @@ pub async fn execute_validated_action(
             duration_mins,
             label,
         } => {
+            let seconds_arg = timer_minutes_to_seconds_arg(duration_mins);
+            if run_qs_timer_ipc(&["start", &seconds_arg]).await.is_ok() {
+                return Ok(format!(
+                    "Timer Lucid dipasang: {} ({} menit).",
+                    label, duration_mins
+                ));
+            }
+
             let app_clone = app.clone();
             let timer_label = label.clone();
             tauri::async_runtime::spawn(async move {
@@ -270,6 +281,50 @@ pub async fn execute_validated_action(
 
             Ok(format!("{} dipasang untuk {} menit.", label, duration_mins))
         }
+        ValidatedAction::PomodoroControl { command, minutes } => {
+            let result = match command {
+                PomodoroCommand::Start => run_qs_timer_ipc(&["pomodoro"])
+                    .await
+                    .map(|_| "Sesi Pomodoro Lucid dimulai.".to_string()),
+                PomodoroCommand::Stop => run_qs_timer_ipc(&["pomodoroStop"])
+                    .await
+                    .map(|_| "Sesi Pomodoro Lucid dihentikan.".to_string()),
+                PomodoroCommand::Skip => run_qs_timer_ipc(&["pomodoroSkip"])
+                    .await
+                    .map(|_| "Fase Pomodoro Lucid dilewati.".to_string()),
+                PomodoroCommand::Add => {
+                    let mins_str = minutes.unwrap_or(5).to_string();
+                    run_qs_timer_ipc(&["pomodoroAdd", &mins_str])
+                        .await
+                        .map(|_| format!("Waktu Pomodoro Lucid ditambah {} menit.", mins_str))
+                }
+                PomodoroCommand::Status => run_qs_timer_ipc(&["status"]).await.map(|raw| {
+                    let status = raw.trim();
+                    if status.is_empty() {
+                        "Status timer Lucid: tidak diketahui".to_string()
+                    } else {
+                        format!("Status timer Lucid saat ini: {}", status)
+                    }
+                }),
+            };
+
+            result.map_err(|err| {
+                format!(
+                    "Kontrol Pomodoro membutuhkan Lucid (Quickshell) berjalan ({}). Sebagai alternatif, kamu bisa pakai Mode Fokus atau timer biasa.",
+                    err
+                )
+            })
+        }
+        ValidatedAction::ReadClipboard => {
+            let payload = read_wl_clipboard(READ_CLIPBOARD_TOOL_MAX_CHARS).await?;
+            let trunc_note = if payload.truncated {
+                " [dipotong maksimal 2500 karakter]"
+            } else {
+                ""
+            };
+            Ok(format!("[Isi Clipboard{}]\n{}", trunc_note, payload.text))
+        }
+        ValidatedAction::WebSearch { query } => web_search::execute_web_search(&query).await,
         ValidatedAction::CreateNote {
             filename,
             content,
@@ -307,5 +362,46 @@ pub async fn execute_validated_action(
                 .map_err(|err| format!("Gagal membuka aplikasi '{}': {}", executable, err))?;
             Ok(format!("Aplikasi '{}' dijalankan.", executable))
         }
+    }
+}
+
+pub fn timer_minutes_to_seconds_arg(duration_mins: u32) -> String {
+    duration_mins.saturating_mul(60).to_string()
+}
+
+async fn run_qs_timer_ipc(timer_args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("qs");
+    cmd.args(["ipc", "call", "timer"])
+        .args(timer_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = tokio::time::timeout(ACTION_CLI_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| "Perintah qs ipc timer melebihi batas waktu.".to_string())?
+        .map_err(|err| format!("Binary `qs` tidak tersedia: {}", err))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Lucid IPC timer tidak merespons.".to_string()
+        } else {
+            stderr
+        });
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_timer_minutes_to_seconds_for_lucid_ipc() {
+        assert_eq!(timer_minutes_to_seconds_arg(5), "300");
+        assert_eq!(timer_minutes_to_seconds_arg(25), "1500");
     }
 }

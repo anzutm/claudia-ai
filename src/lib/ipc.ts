@@ -47,6 +47,7 @@ export interface ProactiveConfig {
 
 export interface ActionsConfig {
   enabled: boolean;
+  auto_allow_read_tools: boolean;
   allowed_apps: string[];
   always_allowed_actions: string[];
   notes_dir: string | null;
@@ -56,6 +57,9 @@ export interface MemoryConfig {
   enabled: boolean;
   extract_every_n_user_messages: number;
   max_injected_memories: number;
+  enable_rolling_summary: boolean;
+  summarize_every_n_overflow_messages: number;
+  max_summary_chars: number;
 }
 
 export interface OpenAiCompatConfig {
@@ -131,6 +135,28 @@ export interface SendMessagePayload {
   emotion: string;
   pending_action: PendingActionPayload | null;
   auto_executed_action: ActionExecutionResult | null;
+  ambient_preview: AmbientContextPreview | null;
+}
+
+export interface StreamBubbleEvent {
+  stream_id: string;
+  index: number;
+  content: string;
+  emotion: string;
+}
+
+export interface ToolStatusEvent {
+  stream_id: string | null;
+  label: string;
+}
+
+export interface BootstrapAppStatePayload {
+  config: AppConfig;
+  config_path: string;
+  api_key_status: ApiKeyStatus;
+  provider_settings: ProviderSettingsPayload;
+  focus_state: FocusSnapshot;
+  chat_history: ChatHistoryPayload;
 }
 
 export interface FocusSnapshot {
@@ -153,6 +179,22 @@ export interface MemoryItem {
   importance: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface SessionSummaryInfo {
+  session_id: string;
+  summary: string | null;
+  summarized_until_rowid: number;
+  summary_updated_at: number | null;
+}
+
+export interface SearchMessageHit {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant" | string;
+  content_snippet: string;
+  emotion: string | null;
+  created_at: number;
 }
 
 export interface ProviderSettingsPayload {
@@ -241,6 +283,11 @@ export interface SendMessageOptions {
   includeAmbientContext?: boolean;
   clipboardText?: string | null;
   image?: ImageAttachmentInput | null;
+  streamId?: string | null;
+}
+
+export async function bootstrapAppState(historyLimit?: number): Promise<BootstrapAppStatePayload> {
+  return invoke<BootstrapAppStatePayload>("bootstrap_app_state", { historyLimit });
 }
 
 export async function getConfig(): Promise<AppConfig> {
@@ -286,6 +333,7 @@ export async function sendMessage(options: SendMessageOptions): Promise<SendMess
     includeAmbientContext: options.includeAmbientContext ?? null,
     clipboardText: options.clipboardText ?? null,
     image: options.image ?? null,
+    streamId: options.streamId ?? null,
   });
 }
 
@@ -293,8 +341,27 @@ export async function resetChatSession(): Promise<ChatHistoryPayload> {
   return invoke<ChatHistoryPayload>("reset_chat_session");
 }
 
-export async function getAmbientContextPreview(): Promise<AmbientContextPreview> {
-  return invoke<AmbientContextPreview>("get_ambient_context_preview");
+export async function loadChatHistoryIncluding(
+  messageId: string,
+  defaultLimit?: number,
+): Promise<ChatHistoryPayload> {
+  return invoke<ChatHistoryPayload>("load_chat_history_including", {
+    messageId,
+    defaultLimit,
+  });
+}
+
+export async function searchMessages(
+  query: string,
+  limit?: number,
+): Promise<SearchMessageHit[]> {
+  return invoke<SearchMessageHit[]>("search_messages", { query, limit });
+}
+
+export async function getAmbientContextPreview(
+  forceRefresh = false,
+): Promise<AmbientContextPreview> {
+  return invoke<AmbientContextPreview>("get_ambient_context_preview", { forceRefresh });
 }
 
 export async function readClipboardText(): Promise<ClipboardPayload> {
@@ -353,8 +420,29 @@ export async function addMemory(
   return invoke<MemoryItem>("add_memory", { category, content, importance });
 }
 
+export async function updateMemory(
+  id: string,
+  category: string,
+  content: string,
+  importance: number,
+): Promise<MemoryItem> {
+  return invoke<MemoryItem>("update_memory", { id, category, content, importance });
+}
+
 export async function deleteMemory(id: string): Promise<void> {
   return invoke<void>("delete_memory", { id });
+}
+
+export async function deduplicateMemories(): Promise<number> {
+  return invoke<number>("deduplicate_memories");
+}
+
+export async function getSessionSummary(): Promise<SessionSummaryInfo> {
+  return invoke<SessionSummaryInfo>("get_session_summary");
+}
+
+export async function clearSessionSummary(): Promise<SessionSummaryInfo> {
+  return invoke<SessionSummaryInfo>("clear_session_summary");
 }
 
 export async function extractMemoriesNow(): Promise<number> {

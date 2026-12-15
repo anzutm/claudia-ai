@@ -6,11 +6,12 @@ use std::error::Error as StdError;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
-use super::{parse_claudia_reply, ClaudiaReply, LlmError, LlmProvider, LlmRequest, MessageRole};
+use super::{
+    parse_claudia_reply, shared_llm_client, ClaudiaReply, LlmError, LlmProvider, LlmRequest,
+    MessageRole,
+};
 
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
-const CONNECT_TIMEOUT_SECS: u64 = 10;
-const REQUEST_TIMEOUT_SECS: u64 = 60;
 const MAX_RETRIES: usize = 3;
 
 pub struct GeminiProvider {
@@ -21,11 +22,7 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(api_key: String, model: String) -> Result<Self, LlmError> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
-            .map_err(|err| LlmError::ProviderError(err.to_string()))?;
+        let client = shared_llm_client()?;
 
         Ok(Self {
             client,
@@ -113,6 +110,9 @@ impl GeminiProvider {
                                             "copy_to_clipboard",
                                             "set_focus_mode",
                                             "set_timer",
+                                            "pomodoro_control",
+                                            "read_clipboard",
+                                            "web_search",
                                             "create_note",
                                             "launch_app"
                                         ]

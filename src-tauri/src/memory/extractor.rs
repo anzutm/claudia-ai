@@ -1,5 +1,6 @@
 use serde::Deserialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 use crate::config::ConfigState;
@@ -9,19 +10,72 @@ use crate::llm::{build_active_provider, LlmMessage, LlmRequest, MessageRole};
 use crate::memory::upsert_or_deduplicate_memory;
 use crate::profile::load_or_create_profile;
 
-pub struct MemoryExtractionState(AtomicUsize);
+const LOCAL_OLLAMA_IDLE_SECS: i64 = 30;
+const IDLE_POLL_INTERVAL_SECS: u64 = 5;
+const MAX_IDLE_WAIT_SECS: u64 = 180;
+
+pub struct MemoryExtractionState {
+    user_message_count: AtomicUsize,
+    last_chat_activity_ms: AtomicI64,
+    extraction_running: AtomicBool,
+}
 
 impl Default for MemoryExtractionState {
     fn default() -> Self {
-        Self(AtomicUsize::new(0))
+        Self {
+            user_message_count: AtomicUsize::new(0),
+            last_chat_activity_ms: AtomicI64::new(0),
+            extraction_running: AtomicBool::new(false),
+        }
+    }
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+struct ExtractionRunningGuard<'a>(&'a MemoryExtractionState);
+
+impl<'a> Drop for ExtractionRunningGuard<'a> {
+    fn drop(&mut self) {
+        self.0.extraction_running.store(false, Ordering::SeqCst);
     }
 }
 
 impl MemoryExtractionState {
+    pub fn mark_chat_activity(&self) {
+        self.last_chat_activity_ms
+            .store(now_epoch_ms(), Ordering::Relaxed);
+    }
+
+    pub fn is_idle_for(&self, min_idle_ms: i64) -> bool {
+        let last = self.last_chat_activity_ms.load(Ordering::Relaxed);
+        if last <= 0 {
+            return true;
+        }
+        now_epoch_ms().saturating_sub(last) >= min_idle_ms
+    }
+
     pub fn record_user_message_and_check(&self, every_n: usize) -> bool {
+        self.mark_chat_activity();
         let interval = every_n.max(1);
-        let count = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+        let count = self.user_message_count.fetch_add(1, Ordering::Relaxed) + 1;
         count % interval == 0
+    }
+
+    fn try_acquire(&self) -> Option<ExtractionRunningGuard<'_>> {
+        if self
+            .extraction_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            Some(ExtractionRunningGuard(self))
+        } else {
+            None
+        }
     }
 }
 
@@ -183,10 +237,52 @@ Memori Tersimpan Saat Ini:
     Ok(saved_count)
 }
 
-pub fn spawn_background_memory_extraction(app: AppHandle) {
+pub fn spawn_background_memory_extraction(app: AppHandle, is_local_ollama: bool) {
     tauri::async_runtime::spawn(async move {
+        if is_local_ollama {
+            let min_idle_ms = LOCAL_OLLAMA_IDLE_SECS * 1000;
+            let max_loops = MAX_IDLE_WAIT_SECS / IDLE_POLL_INTERVAL_SECS;
+            for _ in 0..max_loops {
+                tokio::time::sleep(Duration::from_secs(IDLE_POLL_INTERVAL_SECS)).await;
+                let Some(state) = app.try_state::<MemoryExtractionState>() else {
+                    return;
+                };
+                if state.is_idle_for(min_idle_ms) {
+                    break;
+                }
+            }
+        }
+
+        let Some(state) = app.try_state::<MemoryExtractionState>() else {
+            return;
+        };
+        let Some(_guard) = state.try_acquire() else {
+            return;
+        };
+
         if let Err(err) = extract_memories_from_recent_chat(&app, 14).await {
             eprintln!("[claudia][memory] background extraction skipped: {}", err);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_extraction_idle_guard_respects_30s_cooldown_and_single_flight() {
+        let state = MemoryExtractionState::default();
+        assert!(state.is_idle_for(30_000));
+
+        let should_run = state.record_user_message_and_check(1);
+        assert!(should_run);
+        assert!(!state.is_idle_for(30_000));
+
+        let g1 = state.try_acquire();
+        assert!(g1.is_some());
+        assert!(state.try_acquire().is_none());
+        drop(g1);
+        assert!(state.try_acquire().is_some());
+    }
 }

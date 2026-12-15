@@ -138,10 +138,16 @@ impl Default for ProactiveConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActionsConfig {
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_allow_read_tools: bool,
     pub allowed_apps: Vec<String>,
     pub always_allowed_actions: Vec<String>,
     pub notes_dir: Option<String>,
@@ -151,6 +157,7 @@ impl Default for ActionsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            auto_allow_read_tools: true,
             allowed_apps: vec![
                 "brave".to_string(),
                 "firefox".to_string(),
@@ -172,12 +179,26 @@ impl ActionsConfig {
     }
 }
 
+fn default_summarize_every_n() -> usize {
+    18
+}
+
+fn default_max_summary_chars() -> usize {
+    1200
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoryConfig {
     pub enabled: bool,
     pub extract_every_n_user_messages: usize,
     pub max_injected_memories: usize,
+    #[serde(default = "default_true")]
+    pub enable_rolling_summary: bool,
+    #[serde(default = "default_summarize_every_n")]
+    pub summarize_every_n_overflow_messages: usize,
+    #[serde(default = "default_max_summary_chars")]
+    pub max_summary_chars: usize,
 }
 
 impl Default for MemoryConfig {
@@ -186,6 +207,9 @@ impl Default for MemoryConfig {
             enabled: true,
             extract_every_n_user_messages: 6,
             max_injected_memories: 10,
+            enable_rolling_summary: true,
+            summarize_every_n_overflow_messages: 18,
+            max_summary_chars: 1200,
         }
     }
 }

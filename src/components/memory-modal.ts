@@ -1,9 +1,20 @@
-import type { MemoryItem } from "../lib/ipc";
+import type { MemoryItem, SessionSummaryInfo } from "../lib/ipc";
+
+const CATEGORIES = ["preference", "project", "habit", "personal"] as const;
 
 export interface MemoryModalActions {
   onList: () => Promise<MemoryItem[]>;
   onAdd: (category: string, content: string, importance: number) => Promise<MemoryItem>;
+  onUpdate: (
+    id: string,
+    category: string,
+    content: string,
+    importance: number,
+  ) => Promise<MemoryItem>;
   onDelete: (id: string) => Promise<void>;
+  onDeduplicate: () => Promise<number>;
+  onGetSummary: () => Promise<SessionSummaryInfo>;
+  onClearSummary: () => Promise<SessionSummaryInfo>;
   onExtractNow: () => Promise<number>;
 }
 
@@ -13,12 +24,53 @@ export interface MemoryModalController {
   close: () => void;
 }
 
+function formatUpdatedDate(epochMs: number): string {
+  const date = new Date(epochMs);
+  return date.toLocaleString([], {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function createCategorySelect(initialCategory: string): HTMLSelectElement {
+  const select = document.createElement("select");
+  select.className = "memory-select";
+  select.setAttribute("aria-label", "Kategori memori");
+  for (const cat of CATEGORIES) {
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = cat;
+    select.append(opt);
+  }
+  select.value = CATEGORIES.includes(initialCategory as (typeof CATEGORIES)[number])
+    ? initialCategory
+    : "personal";
+  return select;
+}
+
+function createImportanceSelect(initialImportance: number): HTMLSelectElement {
+  const select = document.createElement("select");
+  select.className = "memory-select memory-select-compact";
+  select.setAttribute("aria-label", "Tingkat kepentingan memori");
+  for (let i = 1; i <= 5; i += 1) {
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    opt.textContent = `★${i}`;
+    select.append(opt);
+  }
+  select.value = String(Math.min(5, Math.max(1, initialImportance)));
+  return select;
+}
+
 export function createMemoryModal(actions: MemoryModalActions): MemoryModalController {
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop is-hidden";
 
   const dialog = document.createElement("section");
-  dialog.className = "modal-card modal-card-wide";
+  dialog.className = "modal-card modal-card-wide modal-card-memory";
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
   dialog.setAttribute("aria-label", "Memori Jangka Panjang Claudia");
@@ -28,7 +80,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   const title = document.createElement("h2");
   title.className = "modal-title";
-  title.textContent = "Memori Claudia";
+  title.textContent = "Memori & Ringkasan Claudia";
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
@@ -39,32 +91,62 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   head.append(title, closeBtn);
 
+  // Rolling Summary Section
+  const summaryCard = document.createElement("div");
+  summaryCard.className = "summary-card";
+
+  const summaryHead = document.createElement("div");
+  summaryHead.className = "summary-card-head";
+
+  const summaryTitle = document.createElement("span");
+  summaryTitle.className = "summary-card-title";
+  summaryTitle.textContent = "Ringkasan Sesi Berjalan";
+
+  const summaryMeta = document.createElement("span");
+  summaryMeta.className = "modal-helper";
+
+  const resetSummaryBtn = document.createElement("button");
+  resetSummaryBtn.type = "button";
+  resetSummaryBtn.className = "pill-btn pill-btn-danger pill-btn-xs";
+  resetSummaryBtn.textContent = "Reset Ringkasan";
+
+  summaryHead.append(summaryTitle, summaryMeta, resetSummaryBtn);
+
+  const summaryText = document.createElement("p");
+  summaryText.className = "summary-card-body";
+  summaryText.textContent = "Memuat ringkasan percakapan…";
+
+  summaryCard.append(summaryHead, summaryText);
+
+  // Memory Toolbar
   const toolbar = document.createElement("div");
   toolbar.className = "memory-toolbar";
 
   const helper = document.createElement("span");
   helper.className = "modal-helper";
-  helper.textContent = "Fakta jangka panjang yang diingat Claudia lintas sesi.";
+  helper.textContent = "Fakta jangka panjang yang diingat Claudia:";
+
+  const toolbarActions = document.createElement("div");
+  toolbarActions.className = "memory-toolbar-actions";
+
+  const dedupBtn = document.createElement("button");
+  dedupBtn.type = "button";
+  dedupBtn.className = "pill-btn pill-btn-subtle";
+  dedupBtn.textContent = "Bersihkan Duplikat";
 
   const extractBtn = document.createElement("button");
   extractBtn.type = "button";
   extractBtn.className = "pill-btn pill-btn-mood";
-  extractBtn.textContent = "Ekstrak dari Chat Sekarang";
+  extractBtn.textContent = "Ekstrak Sekarang";
 
-  toolbar.append(helper, extractBtn);
+  toolbarActions.append(dedupBtn, extractBtn);
+  toolbar.append(helper, toolbarActions);
 
+  // Add Form
   const addForm = document.createElement("form");
   addForm.className = "memory-add-form";
 
-  const categorySelect = document.createElement("select");
-  categorySelect.className = "memory-select";
-  categorySelect.setAttribute("aria-label", "Kategori memori");
-  for (const cat of ["preference", "project", "habit", "personal"]) {
-    const opt = document.createElement("option");
-    opt.value = cat;
-    opt.textContent = cat;
-    categorySelect.append(opt);
-  }
+  const categorySelect = createCategorySelect("preference");
 
   const contentInput = document.createElement("input");
   contentInput.type = "text";
@@ -78,14 +160,24 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   addForm.append(categorySelect, contentInput, addBtn);
 
+  // Filter Row
+  const filterInput = document.createElement("input");
+  filterInput.type = "search";
+  filterInput.className = "modal-input memory-filter-input";
+  filterInput.placeholder = "Filter fakta memori (ketik kata kunci atau kategori)…";
+  filterInput.setAttribute("aria-label", "Filter fakta memori");
+
   const feedback = document.createElement("p");
   feedback.className = "modal-feedback is-hidden";
 
   const listEl = document.createElement("div");
   listEl.className = "memory-list";
 
-  dialog.append(head, toolbar, addForm, feedback, listEl);
+  dialog.append(head, summaryCard, toolbar, addForm, filterInput, feedback, listEl);
   backdrop.append(dialog);
+
+  let allItems: MemoryItem[] = [];
+  let editingId: string | null = null;
 
   const setFeedback = (text: string | null, isError = false) => {
     if (!text) {
@@ -98,19 +190,111 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
     feedback.classList.remove("is-hidden");
   };
 
-  const renderList = (items: MemoryItem[]) => {
+  const renderSummary = (info: SessionSummaryInfo) => {
+    const clean = info.summary?.trim() ?? "";
+    if (!clean) {
+      summaryText.textContent =
+        "Belum ada ringkasan percakapan lama. Ringkasan otomatis dibuat secara berkala setelah obrolan melebihi jendela aktif.";
+      summaryText.classList.add("is-empty");
+      summaryMeta.textContent = "";
+      resetSummaryBtn.disabled = true;
+      return;
+    }
+
+    summaryText.textContent = clean;
+    summaryText.classList.remove("is-empty");
+    summaryMeta.textContent = info.summary_updated_at
+      ? formatUpdatedDate(info.summary_updated_at)
+      : "";
+    resetSummaryBtn.disabled = false;
+  };
+
+  const renderList = () => {
     listEl.replaceChildren();
-    if (items.length === 0) {
+    const filterTerm = filterInput.value.trim().toLowerCase();
+    const filtered = filterTerm
+      ? allItems.filter(
+          (item) =>
+            item.content.toLowerCase().includes(filterTerm) ||
+            item.category.toLowerCase().includes(filterTerm),
+        )
+      : allItems;
+
+    if (filtered.length === 0) {
       const empty = document.createElement("p");
       empty.className = "memory-empty";
-      empty.textContent = "Belum ada memori tersimpan.";
+      empty.textContent =
+        allItems.length === 0
+          ? "Belum ada memori tersimpan."
+          : "Tidak ada memori yang cocok dengan filter.";
       listEl.append(empty);
       return;
     }
 
-    for (const item of items) {
+    for (const item of filtered) {
       const row = document.createElement("div");
       row.className = "memory-item";
+
+      if (editingId === item.id) {
+        const editForm = document.createElement("form");
+        editForm.className = "memory-edit-form";
+
+        const editRowTop = document.createElement("div");
+        editRowTop.className = "memory-edit-controls";
+
+        const editCat = createCategorySelect(item.category);
+        const editImp = createImportanceSelect(item.importance);
+
+        const saveEditBtn = document.createElement("button");
+        saveEditBtn.type = "submit";
+        saveEditBtn.className = "pill-btn pill-btn-accent pill-btn-xs";
+        saveEditBtn.textContent = "Simpan";
+
+        const cancelEditBtn = document.createElement("button");
+        cancelEditBtn.type = "button";
+        cancelEditBtn.className = "pill-btn pill-btn-subtle pill-btn-xs";
+        cancelEditBtn.textContent = "Batal";
+        cancelEditBtn.addEventListener("click", () => {
+          editingId = null;
+          renderList();
+        });
+
+        editRowTop.append(editCat, editImp, saveEditBtn, cancelEditBtn);
+
+        const editInput = document.createElement("input");
+        editInput.type = "text";
+        editInput.className = "modal-input";
+        editInput.value = item.content;
+        editInput.setAttribute("aria-label", "Edit isi memori");
+
+        editForm.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const nextContent = editInput.value.trim();
+          if (!nextContent) {
+            setFeedback("Isi memori tidak boleh kosong.", true);
+            return;
+          }
+          saveEditBtn.disabled = true;
+          void actions
+            .onUpdate(item.id, editCat.value, nextContent, Number(editImp.value))
+            .then(() => {
+              editingId = null;
+              setFeedback("Memori diperbarui.");
+              return refreshList();
+            })
+            .catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              setFeedback(msg, true);
+              saveEditBtn.disabled = false;
+            });
+        });
+
+        editForm.append(editRowTop, editInput);
+        row.append(editForm);
+        listEl.append(row);
+        requestAnimationFrame(() => editInput.focus());
+        continue;
+      }
 
       const meta = document.createElement("div");
       meta.className = "memory-item-meta";
@@ -123,6 +307,22 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       stars.className = "memory-importance";
       stars.textContent = "★".repeat(Math.min(5, Math.max(1, item.importance)));
 
+      const timeLabel = document.createElement("span");
+      timeLabel.className = "memory-item-time";
+      timeLabel.textContent = formatUpdatedDate(item.updated_at);
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "memory-action-link";
+      editBtn.textContent = "Edit";
+      editBtn.title = "Edit memori ini";
+      editBtn.setAttribute("aria-label", "Edit memori");
+      editBtn.addEventListener("click", () => {
+        editingId = item.id;
+        setFeedback(null);
+        renderList();
+      });
+
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "attachment-remove";
@@ -133,14 +333,17 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
         delBtn.disabled = true;
         void actions
           .onDelete(item.id)
-          .then(() => refreshList())
+          .then(() => {
+            setFeedback("Memori dihapus.");
+            return refreshList();
+          })
           .catch((err: unknown) => {
             const msg = err instanceof Error ? err.message : String(err);
             setFeedback(msg, true);
           });
       });
 
-      meta.append(badge, stars, delBtn);
+      meta.append(badge, stars, timeLabel, editBtn, delBtn);
 
       const text = document.createElement("p");
       text.className = "memory-item-text";
@@ -153,15 +356,26 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   const refreshList = async () => {
     try {
-      const items = await actions.onList();
-      renderList(items);
+      allItems = await actions.onList();
+      renderList();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setFeedback(msg, true);
     }
   };
 
+  const refreshSummary = async () => {
+    try {
+      const info = await actions.onGetSummary();
+      renderSummary(info);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      summaryText.textContent = `Gagal memuat ringkasan: ${msg}`;
+    }
+  };
+
   const close = () => {
+    editingId = null;
     backdrop.classList.add("is-hidden");
     setFeedback(null);
   };
@@ -171,6 +385,22 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
     if (event.target === backdrop) {
       close();
     }
+  });
+  filterInput.addEventListener("input", renderList);
+
+  resetSummaryBtn.addEventListener("click", () => {
+    resetSummaryBtn.disabled = true;
+    void actions
+      .onClearSummary()
+      .then((info) => {
+        renderSummary(info);
+        setFeedback("Ringkasan percakapan direset.");
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setFeedback(msg, true);
+        resetSummaryBtn.disabled = false;
+      });
   });
 
   addForm.addEventListener("submit", (event) => {
@@ -199,6 +429,27 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
       });
   });
 
+  dedupBtn.addEventListener("click", () => {
+    dedupBtn.disabled = true;
+    void actions
+      .onDeduplicate()
+      .then((merged) => {
+        setFeedback(
+          merged > 0
+            ? `${merged} entri duplikat berhasil digabungkan.`
+            : "Tidak ada memori duplikat ditemukan.",
+        );
+        return refreshList();
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setFeedback(msg, true);
+      })
+      .finally(() => {
+        dedupBtn.disabled = false;
+      });
+  });
+
   extractBtn.addEventListener("click", () => {
     extractBtn.disabled = true;
     setFeedback("Mengekstrak memori dari obrolan…");
@@ -224,9 +475,11 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   return {
     element: backdrop,
     open() {
+      editingId = null;
+      filterInput.value = "";
       setFeedback(null);
       backdrop.classList.remove("is-hidden");
-      void refreshList();
+      void Promise.all([refreshList(), refreshSummary()]);
     },
     close,
   };

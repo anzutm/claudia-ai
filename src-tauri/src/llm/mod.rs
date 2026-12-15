@@ -4,7 +4,10 @@ pub mod openai_compat;
 pub mod persona;
 
 use async_trait::async_trait;
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::config::AppConfig;
 use crate::secrets::{resolve_gemini_api_key, resolve_openai_api_key};
@@ -139,6 +142,24 @@ impl LlmError {
 pub trait LlmProvider: Send + Sync {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError>;
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError>;
+}
+
+pub fn shared_llm_client() -> Result<Client, LlmError> {
+    static LLM_CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(existing) = LLM_CLIENT.get() {
+        return Ok(existing.clone());
+    }
+
+    let built = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|err| LlmError::ProviderError(err.to_string()))?;
+
+    let client = LLM_CLIENT.get_or_init(|| built);
+    Ok(client.clone())
 }
 
 pub fn build_active_provider(config: &AppConfig) -> Result<Box<dyn LlmProvider>, LlmError> {

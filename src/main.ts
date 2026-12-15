@@ -5,37 +5,45 @@ import { createComposer, type ComposerSubmitPayload } from "./components/compose
 import { createHeader } from "./components/header";
 import { createMemoryModal } from "./components/memory-modal";
 import { createProviderModal } from "./components/provider-modal";
+import { createSearchModal } from "./components/search-modal";
 import { createSidebar } from "./components/sidebar";
 import { BubbleQueue } from "./lib/bubble-queue";
+import { ChatSfxController } from "./lib/sfx";
 import {
   addMemory,
+  bootstrapAppState,
   captureScreenshot,
   clearApiKey,
+  clearSessionSummary,
   confirmLocalAction,
+  deduplicateMemories,
   deleteMemory,
   extractMemoriesNow,
   getAmbientContextPreview,
   getApiKeyStatus,
-  getConfig,
-  getConfigPath,
   getFocusState,
   getProviderSettings,
+  getSessionSummary,
   hideWindow,
   listLocalOllamaModels,
   listMemories,
-  loadChatHistory,
+  loadChatHistoryIncluding,
   readClipboardText,
   rejectLocalAction,
   resetChatSession,
+  searchMessages,
   sendMessage,
   setApiKey,
   setFocusMode,
+  updateMemory,
   updateProviderSettings,
   type ApiKeyStatus,
   type FocusSnapshot,
   type MessageRecord,
   type ProactiveMessageEvent,
   type ProviderSettingsPayload,
+  type StreamBubbleEvent,
+  type ToolStatusEvent,
 } from "./lib/ipc";
 
 function createWelcomeMessage(sessionId: string, content: string): MessageRecord {
@@ -89,6 +97,9 @@ async function bootstrap(): Promise<void> {
   let activeSessionId: string | null = null;
   let lastFailedSubmit: ComposerSubmitPayload | null = null;
   let isBusy = false;
+  let activeStreamId: string | null = null;
+  let streamedEls: HTMLElement[] = [];
+  let focusPollTimerId: number | null = null;
 
   const sidebarBackdrop = document.createElement("div");
   sidebarBackdrop.className = "sidebar-backdrop is-hidden";
@@ -99,14 +110,18 @@ async function bootstrap(): Promise<void> {
   };
 
   const toggleMobileSidebar = () => {
+    if (window.innerWidth >= 900) {
+      closeMobileSidebar();
+      root.classList.toggle("is-sidebar-collapsed");
+      return;
+    }
     const nextOpen = !root.classList.contains("is-sidebar-open");
     root.classList.toggle("is-sidebar-open", nextOpen);
     sidebarBackdrop.classList.toggle("is-hidden", !nextOpen);
   };
 
-  sidebarBackdrop.addEventListener("click", closeMobileSidebar);
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && root.classList.contains("is-sidebar-open")) {
+  window.addEventListener("resize", () => {
+    if (window.innerWidth >= 900 && root.classList.contains("is-sidebar-open")) {
       closeMobileSidebar();
     }
   });
@@ -118,24 +133,64 @@ async function bootstrap(): Promise<void> {
   let apiKeyModalController: ReturnType<typeof createApiKeyModal>;
   let providerModalController: ReturnType<typeof createProviderModal>;
   let memoryModalController: ReturnType<typeof createMemoryModal>;
+  let searchModalController: ReturnType<typeof createSearchModal>;
+
+  sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+  window.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      searchModalController?.open();
+      return;
+    }
+    if (event.key === "Escape") {
+      if (searchModalController?.isOpen()) {
+        searchModalController.close();
+        return;
+      }
+      if (root.classList.contains("is-sidebar-open")) {
+        closeMobileSidebar();
+      }
+    }
+  });
+
+  const sfx = new ChatSfxController();
+  sfx.attachUnlockListeners();
 
   const bubbleQueue = new BubbleQueue({
     onShowTyping: () => chatFeedController.showTyping(),
     onHideTyping: () => chatFeedController.hideTyping(),
-    onAppendMessage: (msg) => chatFeedController.appendMessage(msg),
+    onAppendMessage: (msg, index, emotion) => {
+      chatFeedController.appendMessage(msg);
+      sfx.playBubbleChime(index, emotion);
+    },
     onEmotionChange: (emotion) => sidebarController.setExpression(emotion),
   });
+
+  const syncFocusExpiryTimer = () => {
+    const needsTimer = currentFocusState.enabled && currentFocusState.until_timestamp !== null;
+    if (needsTimer && focusPollTimerId === null) {
+      focusPollTimerId = window.setInterval(() => {
+        void getFocusState()
+          .then((snapshot) => applyFocusSnapshot(snapshot))
+          .catch(() => undefined);
+      }, 30_000);
+    } else if (!needsTimer && focusPollTimerId !== null) {
+      window.clearInterval(focusPollTimerId);
+      focusPollTimerId = null;
+    }
+  };
 
   const applyFocusSnapshot = (snapshot: FocusSnapshot) => {
     currentFocusState = snapshot;
     headerController.setFocusState(snapshot);
+    syncFocusExpiryTimer();
   };
 
-  const refreshContextPreview = async () => {
+  const refreshContextPreview = async (forceRefresh = false) => {
     if (!sidebarController.isContextEnabled()) return;
     sidebarController.setContextLoading(true);
     try {
-      const preview = await getAmbientContextPreview();
+      const preview = await getAmbientContextPreview(forceRefresh);
       sidebarController.updateContextPreview(preview);
     } catch {
       // Keep UI resilient if context preview fails.
@@ -152,6 +207,8 @@ async function bootstrap(): Promise<void> {
 
   const handleSend = async (payload: ComposerSubmitPayload) => {
     if (isBusy) return;
+    sfx.unlock();
+    bubbleQueue.flush();
     chatFeedController.clearError();
     lastFailedSubmit = null;
     setBusyState(true);
@@ -170,6 +227,13 @@ async function bootstrap(): Promise<void> {
     );
     chatFeedController.showTyping();
 
+    const streamId =
+      currentProviderSettings?.active_provider === "openai_compat"
+        ? `stream-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        : null;
+    activeStreamId = streamId;
+    streamedEls = [];
+
     try {
       const response = await sendMessage({
         content: payload.text,
@@ -184,18 +248,46 @@ async function bootstrap(): Promise<void> {
               height: payload.screenshot.height,
             }
           : null,
+        streamId,
       });
 
       activeSessionId = response.session_id;
+      activeStreamId = null;
       chatFeedController.replacePendingMessage(pendingEl, response.user_message, imageDataUrl);
-      await bubbleQueue.play(response.assistant_messages, response.emotion);
+
+      if (streamedEls.length > 0) {
+        const alreadyStreamedCount = streamedEls.length;
+        chatFeedController.hideTyping();
+        for (const el of streamedEls) {
+          chatFeedController.removeElement(el);
+        }
+        streamedEls = [];
+        sidebarController.setExpression(response.emotion);
+        for (let idx = 0; idx < response.assistant_messages.length; idx += 1) {
+          chatFeedController.appendMessage(response.assistant_messages[idx]);
+          if (idx >= alreadyStreamedCount) {
+            sfx.playBubbleChime(idx, response.emotion);
+          }
+        }
+      } else {
+        await bubbleQueue.play(response.assistant_messages, response.emotion);
+      }
+
       if (response.auto_executed_action) {
         chatFeedController.appendAutoActionNotice(response.auto_executed_action);
       } else if (response.pending_action) {
         chatFeedController.appendActionCard(response.pending_action);
       }
-      void refreshContextPreview();
+
+      if (response.ambient_preview) {
+        sidebarController.updateContextPreview(response.ambient_preview);
+      }
     } catch (err: unknown) {
+      activeStreamId = null;
+      for (const el of streamedEls) {
+        chatFeedController.removeElement(el);
+      }
+      streamedEls = [];
       chatFeedController.hideTyping();
       chatFeedController.removeElement(pendingEl);
       lastFailedSubmit = payload;
@@ -263,11 +355,11 @@ async function bootstrap(): Promise<void> {
 
   sidebarController = createSidebar({
     onRefreshContext: () => {
-      void refreshContextPreview();
+      void refreshContextPreview(true);
     },
     onToggleContext: (enabled) => {
       if (enabled) {
-        void refreshContextPreview();
+        void refreshContextPreview(false);
       }
     },
     onOpenProvider: openProviderModal,
@@ -278,6 +370,16 @@ async function bootstrap(): Promise<void> {
 
   headerController = createHeader({
     onToggleSidebar: toggleMobileSidebar,
+    onOpenSearch: () => {
+      searchModalController.open();
+    },
+    onOpenMemory: () => {
+      memoryModalController.open();
+    },
+    onToggleSound: () => {
+      const muted = sfx.toggleMuted();
+      headerController.setSoundMuted(muted);
+    },
     onToggleFocus: (indefinite) => {
       void handleToggleFocus(indefinite);
     },
@@ -376,8 +478,27 @@ async function bootstrap(): Promise<void> {
   memoryModalController = createMemoryModal({
     onList: () => listMemories(),
     onAdd: (category, content, importance) => addMemory(category, content, importance),
+    onUpdate: (id, category, content, importance) =>
+      updateMemory(id, category, content, importance),
     onDelete: (id) => deleteMemory(id),
+    onDeduplicate: () => deduplicateMemories(),
+    onGetSummary: () => getSessionSummary(),
+    onClearSummary: () => clearSessionSummary(),
     onExtractNow: () => extractMemoriesNow(),
+  });
+
+  searchModalController = createSearchModal({
+    onSearch: (query) => searchMessages(query, 25),
+    onSelectHit: async (hit) => {
+      if (!chatFeedController.focusMessage(hit.id)) {
+        const loaded = await loadChatHistoryIncluding(hit.id, 50);
+        activeSessionId = loaded.session_id;
+        chatFeedController.setMessages(loaded.messages);
+        requestAnimationFrame(() => {
+          chatFeedController.focusMessage(hit.id);
+        });
+      }
+    },
   });
 
   const chatColumn = document.createElement("div");
@@ -395,6 +516,7 @@ async function bootstrap(): Promise<void> {
     apiKeyModalController.element,
     providerModalController.element,
     memoryModalController.element,
+    searchModalController.element,
   );
 
   void listen<FocusSnapshot>("claudia://focus-changed", (event) => {
@@ -409,31 +531,70 @@ async function bootstrap(): Promise<void> {
     if (!isBusy) {
       void bubbleQueue.play(payload.messages, payload.emotion);
     } else {
-      for (const msg of payload.messages) {
-        chatFeedController.appendMessage(msg);
+      for (let idx = 0; idx < payload.messages.length; idx += 1) {
+        chatFeedController.appendMessage(payload.messages[idx]);
+        sfx.playBubbleChime(idx, payload.emotion);
       }
       sidebarController.setExpression(payload.emotion);
     }
   });
 
-  window.setInterval(() => {
-    if (currentFocusState.enabled && currentFocusState.until_timestamp !== null) {
-      void getFocusState()
-        .then((snapshot) => applyFocusSnapshot(snapshot))
-        .catch(() => undefined);
+  void listen<StreamBubbleEvent>("claudia://stream-bubble", (event) => {
+    const payload = event.payload;
+    if (!activeStreamId || payload.stream_id !== activeStreamId) {
+      return;
     }
-  }, 30_000);
+
+    chatFeedController.hideTyping();
+    sidebarController.setExpression(payload.emotion);
+    const streamMsg: MessageRecord = {
+      id: "",
+      session_id: activeSessionId ?? "",
+      role: "assistant",
+      character_id: "claudia",
+      content: payload.content,
+      emotion: payload.emotion,
+      sticker: null,
+      reply_to_id: null,
+      reply_to_preview: null,
+      has_image: false,
+      attachment_note: null,
+      created_at: Date.now(),
+    };
+    const el = chatFeedController.appendMessage(streamMsg);
+    streamedEls.push(el);
+    sfx.playBubbleChime(payload.index, payload.emotion);
+    chatFeedController.showTyping();
+  });
+
+  void listen<ToolStatusEvent>("claudia://tool-status", (event) => {
+    const payload = event.payload;
+    if (payload.stream_id && activeStreamId && payload.stream_id !== activeStreamId) {
+      return;
+    }
+
+    if (streamedEls.length > 0) {
+      for (const el of streamedEls) {
+        chatFeedController.removeElement(el);
+      }
+      streamedEls = [];
+    }
+    bubbleQueue.cancel();
+    chatFeedController.showTyping(payload.label);
+  });
+
+  headerController.setSoundMuted(sfx.isMuted());
 
   try {
-    const [config, configPath, keyStatus, providerSettings, focusSnapshot, history] =
-      await Promise.all([
-        getConfig(),
-        getConfigPath(),
-        getApiKeyStatus(),
-        getProviderSettings(),
-        getFocusState(),
-        loadChatHistory(50),
-      ]);
+    const boot = await bootstrapAppState(50);
+    const {
+      config,
+      config_path: configPath,
+      api_key_status: keyStatus,
+      provider_settings: providerSettings,
+      focus_state: focusSnapshot,
+      chat_history: history,
+    } = boot;
 
     activeSessionId = history.session_id;
     currentProviderSettings = providerSettings;
@@ -442,7 +603,7 @@ async function bootstrap(): Promise<void> {
     sidebarController.setModelName(providerSettings.active_model_display, `Config: ${configPath}`);
     sidebarController.setContextEnabled(config.context.enabled);
     if (config.context.enabled) {
-      void refreshContextPreview();
+      void refreshContextPreview(false);
     }
 
     currentKeyStatus = keyStatus;

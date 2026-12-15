@@ -3,6 +3,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 const ENV_GEMINI_API_KEY: &str = "CLAUDIA_GEMINI_API_KEY";
 const ENV_OPENAI_API_KEY: &str = "CLAUDIA_OPENAI_API_KEY";
@@ -19,6 +20,11 @@ pub struct ApiKeyStatus {
 struct SecretsFile {
     gemini_api_key: String,
     openai_api_key: String,
+}
+
+fn secrets_cache() -> &'static Mutex<Option<(PathBuf, SecretsFile)>> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, SecretsFile)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
 }
 
 pub fn resolve_secrets_path() -> Result<PathBuf, String> {
@@ -56,25 +62,39 @@ fn enforce_private_permissions(_path: &Path) -> Result<(), String> {
 }
 
 fn read_secrets_file(path: &Path) -> Result<SecretsFile, String> {
-    if !path.exists() {
-        return Ok(SecretsFile::default());
+    if let Ok(guard) = secrets_cache().lock() {
+        if let Some((cached_path, cached_data)) = guard.as_ref() {
+            if cached_path == path {
+                return Ok(cached_data.clone());
+            }
+        }
     }
 
-    let raw = fs::read_to_string(path).map_err(|err| {
-        format!(
-            "Failed to read secrets file '{}': {}",
-            path.display(),
-            err
-        )
-    })?;
+    let parsed = if !path.exists() {
+        SecretsFile::default()
+    } else {
+        let raw = fs::read_to_string(path).map_err(|err| {
+            format!(
+                "Failed to read secrets file '{}': {}",
+                path.display(),
+                err
+            )
+        })?;
 
-    toml::from_str::<SecretsFile>(&raw).map_err(|err| {
-        format!(
-            "Failed to parse secrets file '{}': {}",
-            path.display(),
-            err
-        )
-    })
+        toml::from_str::<SecretsFile>(&raw).map_err(|err| {
+            format!(
+                "Failed to parse secrets file '{}': {}",
+                path.display(),
+                err
+            )
+        })?
+    };
+
+    if let Ok(mut guard) = secrets_cache().lock() {
+        *guard = Some((path.to_path_buf(), parsed.clone()));
+    }
+
+    Ok(parsed)
 }
 
 fn write_secrets_file(path: &Path, data: &SecretsFile) -> Result<(), String> {
@@ -116,7 +136,11 @@ fn write_secrets_file(path: &Path, data: &SecretsFile) -> Result<(), String> {
         )
     })?;
 
-    enforce_private_permissions(path)
+    enforce_private_permissions(path)?;
+    if let Ok(mut guard) = secrets_cache().lock() {
+        *guard = Some((path.to_path_buf(), data.clone()));
+    }
+    Ok(())
 }
 
 pub fn ensure_secrets_file() -> Result<(), String> {

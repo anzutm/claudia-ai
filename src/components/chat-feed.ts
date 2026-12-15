@@ -42,8 +42,9 @@ export interface ChatFeedController {
     imageDataUrl?: string | null,
   ) => void;
   removeElement: (el: HTMLElement) => void;
-  showTyping: () => void;
+  showTyping: (label?: string) => void;
   hideTyping: () => void;
+  focusMessage: (messageId: string) => boolean;
   showError: (message: string, options: ErrorBannerOptions) => void;
   clearError: () => void;
 }
@@ -79,7 +80,14 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
 
   const typingRow = document.createElement("div");
   typingRow.className = "typing-indicator is-hidden";
-  typingRow.innerHTML = `<span class="typing-label">Claudia sedang mengetik</span><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>`;
+  const typingLabel = document.createElement("span");
+  typingLabel.className = "typing-label";
+  typingLabel.textContent = "Claudia sedang mengetik";
+  const typingDots = document.createElement("span");
+  typingDots.className = "typing-dots";
+  typingDots.setAttribute("aria-hidden", "true");
+  typingDots.innerHTML = "<span></span><span></span><span></span>";
+  typingRow.append(typingLabel, typingDots);
 
   const errorBanner = document.createElement("div");
   errorBanner.className = "chat-error-banner is-hidden";
@@ -87,10 +95,24 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
   inner.append(messagesList, typingRow, errorBanner);
   feed.append(inner);
 
+  let pendingScrollFrame: number | null = null;
+  let pendingSmoothScroll = false;
+
   const scrollToBottom = (smooth = true) => {
-    feed.scrollTo({
-      top: feed.scrollHeight,
-      behavior: smooth ? "smooth" : "auto",
+    if (smooth) {
+      pendingSmoothScroll = true;
+    }
+    if (pendingScrollFrame !== null) {
+      return;
+    }
+    pendingScrollFrame = requestAnimationFrame(() => {
+      pendingScrollFrame = null;
+      const useSmooth = pendingSmoothScroll;
+      pendingSmoothScroll = false;
+      feed.scrollTo({
+        top: feed.scrollHeight,
+        behavior: useSmooth ? "smooth" : "auto",
+      });
     });
   };
 
@@ -200,6 +222,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       avatar.className = "message-avatar";
       avatar.src = "/avatar/claudia.jpg";
       avatar.alt = "Claudia";
+      avatar.decoding = "async";
       avatar.addEventListener("error", () => {
         avatar.classList.add("is-hidden");
       });
@@ -443,12 +466,35 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         }
       }
     },
-    showTyping() {
+    showTyping(label?: string) {
+      typingLabel.textContent = label && label.trim() ? label.trim() : "Claudia sedang mengetik";
       typingRow.classList.remove("is-hidden");
       scrollToBottom(true);
     },
     hideTyping() {
       typingRow.classList.add("is-hidden");
+      typingLabel.textContent = "Claudia sedang mengetik";
+    },
+    focusMessage(messageId: string): boolean {
+      const target = messagesList.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(messageId)}"]`,
+      );
+      if (!target) {
+        return false;
+      }
+      if (pendingScrollFrame !== null) {
+        cancelAnimationFrame(pendingScrollFrame);
+        pendingScrollFrame = null;
+        pendingSmoothScroll = false;
+      }
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.classList.remove("is-search-highlight");
+      void target.offsetWidth;
+      target.classList.add("is-search-highlight");
+      window.setTimeout(() => {
+        target.classList.remove("is-search-highlight");
+      }, 2200);
+      return true;
     },
     showError(message: string, options: ErrorBannerOptions) {
       errorBanner.replaceChildren();

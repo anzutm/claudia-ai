@@ -7,7 +7,30 @@ const MAX_CLIPBOARD_WRITE_CHARS: usize = 16_000;
 const MAX_NOTE_CONTENT_CHARS: usize = 32_000;
 const MAX_FOCUS_DURATION_MINS: u32 = 240;
 const MAX_TIMER_DURATION_MINS: u32 = 240;
+const MAX_POMODORO_ADD_MINS: u32 = 60;
 const MAX_MEDIA_REPEAT_COUNT: u32 = 10;
+const MAX_WEB_SEARCH_QUERY_CHARS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PomodoroCommand {
+    Start,
+    Stop,
+    Skip,
+    Add,
+    Status,
+}
+
+impl PomodoroCommand {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Start => "Mulai Pomodoro",
+            Self::Stop => "Hentikan Pomodoro",
+            Self::Skip => "Lewati Fase Pomodoro",
+            Self::Add => "Tambah Waktu Pomodoro",
+            Self::Status => "Cek Status Timer Lucid",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaCommand {
@@ -54,6 +77,14 @@ pub enum ValidatedAction {
         duration_mins: u32,
         label: String,
     },
+    PomodoroControl {
+        command: PomodoroCommand,
+        minutes: Option<u32>,
+    },
+    ReadClipboard,
+    WebSearch {
+        query: String,
+    },
     CreateNote {
         filename: String,
         content: String,
@@ -72,6 +103,9 @@ impl ValidatedAction {
             Self::CopyToClipboard { .. } => "copy_to_clipboard",
             Self::SetFocusMode { .. } => "set_focus_mode",
             Self::SetTimer { .. } => "set_timer",
+            Self::PomodoroControl { .. } => "pomodoro_control",
+            Self::ReadClipboard => "read_clipboard",
+            Self::WebSearch { .. } => "web_search",
             Self::CreateNote { .. } => "create_note",
             Self::LaunchApp { .. } => "launch_app",
         }
@@ -84,6 +118,9 @@ impl ValidatedAction {
             Self::CopyToClipboard { .. } => "Salin ke Clipboard",
             Self::SetFocusMode { .. } => "Mode Fokus",
             Self::SetTimer { .. } => "Timer",
+            Self::PomodoroControl { .. } => "Pomodoro Lucid",
+            Self::ReadClipboard => "Baca Clipboard",
+            Self::WebSearch { .. } => "Cari di Web",
             Self::CreateNote { .. } => "Buat Catatan",
             Self::LaunchApp { .. } => "Buka Aplikasi",
         }
@@ -121,6 +158,12 @@ impl ValidatedAction {
                 duration_mins,
                 label,
             } => format!("{} ({} menit)", label, duration_mins),
+            Self::PomodoroControl { command, minutes } => match (command, minutes) {
+                (PomodoroCommand::Add, Some(mins)) => format!("{} (+{} menit)", command.label(), mins),
+                _ => command.label().to_string(),
+            },
+            Self::ReadClipboard => "Baca teks terbaru dari clipboard".to_string(),
+            Self::WebSearch { query } => query.clone(),
             Self::CreateNote { filename, .. } => filename.clone(),
             Self::LaunchApp { executable } => executable.clone(),
         }
@@ -325,6 +368,70 @@ pub fn validate_tool_request(
                 label,
             })
         }
+        "pomodoro_control" => {
+            let raw_cmd = req
+                .target
+                .as_deref()
+                .ok_or_else(|| "Perintah pomodoro kosong.".to_string())?
+                .trim()
+                .to_ascii_lowercase();
+
+            let command = match raw_cmd.as_str() {
+                "start" | "begin" | "resume" | "on" => PomodoroCommand::Start,
+                "stop" | "end" | "off" | "cancel" | "pause" => PomodoroCommand::Stop,
+                "skip" | "next" => PomodoroCommand::Skip,
+                "add" | "extend" => PomodoroCommand::Add,
+                "status" | "check" => PomodoroCommand::Status,
+                _ => {
+                    return Err(format!("Perintah pomodoro '{}' tidak dikenal.", raw_cmd));
+                }
+            };
+
+            let minutes = if command == PomodoroCommand::Add {
+                let raw_mins = req
+                    .value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Jumlah menit tambahan pomodoro harus diisi.".to_string())?;
+                let parsed = raw_mins
+                    .parse::<u32>()
+                    .map_err(|_| "Jumlah menit tambahan pomodoro tidak valid.".to_string())?;
+                if parsed == 0 {
+                    return Err("Tambahan waktu pomodoro minimal 1 menit.".to_string());
+                }
+                Some(parsed.min(MAX_POMODORO_ADD_MINS))
+            } else {
+                None
+            };
+
+            Ok(ValidatedAction::PomodoroControl { command, minutes })
+        }
+        "read_clipboard" => Ok(ValidatedAction::ReadClipboard),
+        "web_search" => {
+            let raw_query = req
+                .target
+                .as_deref()
+                .or(req.value.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Query pencarian web tidak boleh kosong.".to_string())?;
+
+            let clean_query: String = raw_query
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_WEB_SEARCH_QUERY_CHARS)
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+
+            if clean_query.is_empty() {
+                return Err("Query pencarian web tidak valid.".to_string());
+            }
+
+            Ok(ValidatedAction::WebSearch { query: clean_query })
+        }
         "create_note" => {
             let raw_name = req
                 .target
@@ -471,5 +578,59 @@ mod tests {
             reason: "Arbitrary".to_string(),
         };
         assert!(validate_tool_request(&shell_attempt, &cfg).is_err());
+
+        let pomo_start = ToolRequest {
+            action: "pomodoro_control".to_string(),
+            target: Some("start".to_string()),
+            value: None,
+            reason: "Mulai sesi pomodoro".to_string(),
+        };
+        assert!(matches!(
+            validate_tool_request(&pomo_start, &cfg),
+            Ok(ValidatedAction::PomodoroControl {
+                command: PomodoroCommand::Start,
+                minutes: None
+            })
+        ));
+
+        let pomo_add_missing = ToolRequest {
+            action: "pomodoro_control".to_string(),
+            target: Some("add".to_string()),
+            value: None,
+            reason: "Tambah waktu".to_string(),
+        };
+        assert!(validate_tool_request(&pomo_add_missing, &cfg).is_err());
+
+        let read_clip = ToolRequest {
+            action: "read_clipboard".to_string(),
+            target: None,
+            value: None,
+            reason: "Baca error di clipboard".to_string(),
+        };
+        assert!(matches!(
+            validate_tool_request(&read_clip, &cfg),
+            Ok(ValidatedAction::ReadClipboard)
+        ));
+
+        let web_ok = ToolRequest {
+            action: "web_search".to_string(),
+            target: Some("hyprland\nlatest release".to_string()),
+            value: None,
+            reason: "Cari info rilis terbaru".to_string(),
+        };
+        assert_eq!(
+            validate_tool_request(&web_ok, &cfg),
+            Ok(ValidatedAction::WebSearch {
+                query: "hyprlandlatest release".to_string()
+            })
+        );
+
+        let web_empty = ToolRequest {
+            action: "web_search".to_string(),
+            target: Some("   ".to_string()),
+            value: None,
+            reason: "Kosong".to_string(),
+        };
+        assert!(validate_tool_request(&web_empty, &cfg).is_err());
     }
 }

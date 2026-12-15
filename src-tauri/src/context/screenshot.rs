@@ -187,6 +187,8 @@ pub async fn capture_wayland_screenshot(
     };
 
     let raw_png = run_grim_png(geometry.as_deref()).await?;
-    let capture = compress_png_to_jpeg(&raw_png)?;
+    let capture = tauri::async_runtime::spawn_blocking(move || compress_png_to_jpeg(&raw_png))
+        .await
+        .map_err(|err| format!("Gagal memproses gambar screenshot di worker: {}", err))??;
     Ok(Some(capture))
 }

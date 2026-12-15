@@ -30,7 +30,9 @@ pub struct UpdateProviderRequest {
     pub clear_openai_key: Option<bool>,
 }
 
-fn build_payload(cfg: &crate::config::AppConfig) -> Result<ProviderSettingsPayload, String> {
+pub(crate) fn build_provider_payload(
+    cfg: &crate::config::AppConfig,
+) -> Result<ProviderSettingsPayload, String> {
     let active_provider = cfg.llm.provider.clone();
     let active_model_display = if active_provider == "openai_compat" {
         format!("ollama · {}", cfg.openai_compat.model)
@@ -54,7 +56,7 @@ pub fn get_provider_settings(
     config_state: State<'_, ConfigState>,
 ) -> Result<ProviderSettingsPayload, String> {
     let cfg = config_state.snapshot()?;
-    build_payload(&cfg)
+    build_provider_payload(&cfg)
 }
 
 #[tauri::command]
@@ -116,5 +118,5 @@ pub async fn update_provider_settings(
         ollama_manager.stop().await;
     }
 
-    build_payload(&updated)
+    build_provider_payload(&updated)
 }

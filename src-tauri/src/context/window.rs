@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::time::Duration;
 
 use super::run_cmd_with_timeout;
@@ -25,6 +26,22 @@ struct HyprlandClient {
     mapped: bool,
     #[serde(default = "default_focus_id", rename = "focusHistoryID")]
     focus_history_id: i64,
+    #[serde(default)]
+    fullscreen: Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HyprlandWindowBundle {
+    pub active_window: Option<ActiveWindowContext>,
+    pub is_fullscreen: bool,
+}
+
+fn is_fullscreen_value(val: &Value) -> bool {
+    match val {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64().map(|v| v > 0).unwrap_or(false),
+        _ => false,
+    }
 }
 
 fn default_mapped() -> bool {
@@ -76,11 +93,17 @@ fn build_context_with_privacy(
     }
 }
 
-pub fn select_window_from_hyprctl_clients(
+pub fn parse_window_bundle_from_hyprctl_clients(
     raw_json: &str,
     blocked_keywords: &[String],
-) -> Option<ActiveWindowContext> {
+) -> Option<HyprlandWindowBundle> {
     let clients: Vec<HyprlandClient> = serde_json::from_str(raw_json).ok()?;
+
+    let is_fullscreen = clients
+        .iter()
+        .find(|client| client.mapped && client.focus_history_id == 0)
+        .map(|client| is_fullscreen_value(&client.fullscreen))
+        .unwrap_or(false);
 
     let candidate = clients
         .into_iter()
@@ -89,13 +112,25 @@ pub fn select_window_from_hyprctl_clients(
                 && client.focus_history_id >= 0
                 && !is_claudia_window(&client.class, &client.title, &client.initial_title)
         })
-        .min_by_key(|client| client.focus_history_id)?;
+        .min_by_key(|client| client.focus_history_id);
 
-    Some(build_context_with_privacy(
-        candidate.class,
-        candidate.title,
-        blocked_keywords,
-    ))
+    let active_window = candidate.map(|client| {
+        build_context_with_privacy(client.class, client.title, blocked_keywords)
+    });
+
+    Some(HyprlandWindowBundle {
+        active_window,
+        is_fullscreen,
+    })
+}
+
+#[cfg(test)]
+pub fn select_window_from_hyprctl_clients(
+    raw_json: &str,
+    blocked_keywords: &[String],
+) -> Option<ActiveWindowContext> {
+    parse_window_bundle_from_hyprctl_clients(raw_json, blocked_keywords)
+        .and_then(|bundle| bundle.active_window)
 }
 
 pub fn select_window_from_hyprctl_activewindow(
@@ -117,18 +152,39 @@ pub fn select_window_from_hyprctl_activewindow(
     ))
 }
 
-pub async fn read_active_window_context(
-    blocked_keywords: &[String],
-) -> Option<ActiveWindowContext> {
+pub async fn read_hyprland_window_bundle(blocked_keywords: &[String]) -> HyprlandWindowBundle {
     if let Some(raw_clients) = run_cmd_with_timeout("hyprctl", &["clients", "-j"], HYPRCTL_TIMEOUT).await {
-        if let Some(selected) = select_window_from_hyprctl_clients(&raw_clients, blocked_keywords) {
-            return Some(selected);
+        if let Some(bundle) = parse_window_bundle_from_hyprctl_clients(&raw_clients, blocked_keywords) {
+            if bundle.active_window.is_some() || bundle.is_fullscreen {
+                return bundle;
+            }
         }
     }
 
-    let raw_active =
-        run_cmd_with_timeout("hyprctl", &["activewindow", "-j"], HYPRCTL_TIMEOUT).await?;
-    select_window_from_hyprctl_activewindow(&raw_active, blocked_keywords)
+    let Some(raw_active) =
+        run_cmd_with_timeout("hyprctl", &["activewindow", "-j"], HYPRCTL_TIMEOUT).await
+    else {
+        return HyprlandWindowBundle::default();
+    };
+
+    let parsed_val = serde_json::from_str::<HyprlandClient>(&raw_active).ok();
+    let is_fullscreen = parsed_val
+        .as_ref()
+        .map(|c| is_fullscreen_value(&c.fullscreen))
+        .unwrap_or(false);
+
+    HyprlandWindowBundle {
+        active_window: select_window_from_hyprctl_activewindow(&raw_active, blocked_keywords),
+        is_fullscreen,
+    }
+}
+
+pub async fn read_active_window_context(
+    blocked_keywords: &[String],
+) -> Option<ActiveWindowContext> {
+    read_hyprland_window_bundle(blocked_keywords)
+        .await
+        .active_window
 }
 
 #[cfg(test)]
