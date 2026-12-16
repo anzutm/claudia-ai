@@ -1,65 +1,54 @@
 # Claudia
 
-A frosted-glass Linux desktop AI companion built with **Tauri v2 + Rust + Vanilla TypeScript + Vite**, featuring the neutral graphite Ambang interface, LINE-style multi-bubble chat, read-only Linux desktop context awareness, proactive check-ins, local long-term memory, expressive stickers, and multi-provider LLM support.
+Claudia is a Linux desktop companion for chat and local desktop actions. It runs in a compact window, stays available in the system tray, and offers **Quick Ask** through a floating avatar called Peek.
 
-> **Status:** Active development. Milestones M0–M11 are implemented with the Ambang interface. See the [acceptance checklist](docs/testing-checklist.md) and [stabilization notes](docs/polishing-and-stabilization-plan.md) for verified behavior and open checks.
+![Claudia’s desktop chat window](docs/assets/claudia-preview.png)
 
-![Claudia Preview](docs/assets/claudia-preview.png)
+## What it does
 
----
+- **Chat.** Use Gemini, Ollama, or an OpenAI-compatible endpoint. Claudia keeps chat history and searchable memory in a local SQLite database. You can review and edit saved facts in Memory Inspector.
+- **Desktop context.** With context enabled, Claudia can read media status, system load, and active-window information on Hyprland. Clipboard and screenshots can be attached separately.
+- **Desktop actions.** Launch installed apps and PWAs, control media, set Lucid timers, or start Focus Mode. Closing an app requires confirmation and works for a single verified native Hyprland window Claudia launched.
+- **YouTube downloads.** Save one public video at a time as MP4 up to 720p. Approve the download in chat, then use the **Downloads** panel to track progress, cancel, or open the destination folder.
 
-## Key Features (M0–M11)
+## Run locally
 
-- **Overlay & System Tray (M0):** Transparent frameless window with System Tray integration (`Show / Hide Claudia`, `Toggle Focus Mode`, `Quit`) and close-to-tray behavior.
-- **Chat Engine & Persona (M1):** Provider-agnostic chat engine (defaults to Gemini API Free Tier), persistent SQLite history (`~/.local/share/claudia/claudia.db`), LINE-style multi-bubble replies, quote-reply, and XSS-safe markdown/code rendering.
-- **Read-Only Linux Context & Multimodal (M2):** Reads MPRIS media status (`playerctl`), Hyprland active window (`hyprctl` with sensitive keyword privacy filtering), RAM/thermal stats (`/proc/meminfo` & `sensors`), opt-in clipboard attachment (`wl-paste`), and region/screen screenshots (`slurp` + `grim`).
-- **Proactive Watcher, Focus Mode & Local Actions (M3):** Quota-friendly local evaluation (high thermals/RAM, late-night care, gentle check-ins), Focus Mode with optional timer, and safe allowlisted local actions (*open URL*, *media control*, *clipboard*, *focus mode*, *timer*, *create note*, *launch installed app*) with confirmation and per-action permissions.
-- **Memory, Stickers & Multi-Provider (M4):** SQLite long-term memory (`memories` table with periodic extraction & management modal), expressive chibi stickers, and a UI switcher between **Gemini** and local **OpenAI-Compatible / Ollama** endpoints.
-
-- **Performance (M4.5):** Shared HTTP connections, cached desktop context, batched SQLite writes, and idle scheduling for local Ollama memory jobs.
-- **Desktop Tools (M5):** Lucid timer and Pomodoro, consent-based clipboard reads, web search, and Retry Answer Only for failed tool responses.
-- **Memory Management (M6):** Memory Inspector, rolling conversation summaries, and full-text chat search.
-- **App Launcher (M6.5):** Launch installed apps and PWAs from XDG desktop entries through GIO. Claudia can request a normal close for a single verified native Hyprland window it launched. Closing always requires confirmation. For existing browser sessions, handoffs, ambiguous targets, and X11/XWayland, close the window manually.
-- **Resource Guard (M7):** Pause background work during heavy workloads and apply optional ambient tint by mood and time. Early model unload applies to an idle Ollama server started by Claudia.
-- **Floating Peek (M8):** Open Quick Ask and see Claudia’s responses from the desktop companion.
-- **Live Controls (M9):** Control media and Lucid timers from chat cards and Peek chips.
-- **Smart Memory (M10):** Use SQLite FTS5 and whole-word overlap to select the strongest matches, consolidate explicit corrections, and keep memory context compact for `qwen2.5:3b`.
-
-- **YouTube downloads (M11).** Send `unduh https://youtu.be/VIDEO_ID` in chat, review the destination, and choose **Allow once**. The **Downloads** panel shows progress, cancellation, and **Show in folder**. Claudia downloads one public video as MP4 at up to 720p.
-
-## YouTube download setup
-
-Install a current `yt-dlp` build with EJS, Deno, and FFmpeg with `ffprobe`. Make them available on Claudia’s `PATH`. See the [yt-dlp EJS setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) for installation-specific details.
-
-Claudia saves to the system Downloads folder under `Claudia`. To change it, set `download_dir` to an absolute local directory under `[actions]` in `~/.config/claudia/config.toml`. The destination must support hard links for publishing without overwriting existing files. Each video is limited to 512 MiB. Use the feature for content you have permission to save. Playlist, live stream, and videos requiring sign-in are outside M11.
-
-[Implementation and verification notes](docs/m11-youtube-download-plan.md)
-
----
-
-## Running Live (Development)
-
-Make sure Tauri v2 system dependencies and Linux Wayland utilities (`playerctl`, `hyprctl`, `wl-clipboard`, `grim`, `slurp`, `libnotify`, `lm_sensors`) are installed.
+Install Node.js, Rust, and the Linux system dependencies for Tauri v2, including WebKitGTK. From the repository root:
 
 ```bash
-npm install
+npm ci
 npm run dev:linux
 ```
 
-Claudia uses WebKitGTK’s default renderer on Wayland and applies a DMA-BUF workaround on X11. Set `WEBKIT_DISABLE_DMABUF_RENDERER` to override this behavior. Configure Gemini credentials or select Ollama under **Settings**. Lucid controls use Quickshell’s `qs` IPC.
+Open **Settings → Provider & model** to select an endpoint. Set your Gemini key under **Settings → Gemini API key** if you use Gemini. For local inference, install Ollama and make the model you want available on your machine.
 
----
+Claudia targets Wayland and can also run on X11. Hyprland provides active-window context and anchored Peek positioning. Optional tools include `playerctl` for media, `wl-clipboard` for clipboard access, `grim` and `slurp` for screenshots, and Quickshell’s `qs` for Lucid.
 
-## Local Configuration (Outside Repository)
+## Download a YouTube video
 
-- **Config:** `~/.config/claudia/config.toml` (auto-created on startup)
-- **Persona Profile:** `~/.config/claudia/profile.toml` (nickname, bio, speaking style)
-- **API Keys / Secrets:** `~/.config/claudia/secrets.toml` (`0600` permissions, or via `CLAUDIA_GEMINI_API_KEY` / `CLAUDIA_OPENAI_API_KEY` env vars)
-- **Database & Notes:** `~/.local/share/claudia/claudia.db` and `~/.local/share/claudia/notes/`
+Install `yt-dlp` with EJS support, Deno, and FFmpeg with `ffprobe`. Make them available on Claudia’s `PATH`. [yt-dlp EJS setup](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
 
----
+1. Send `unduh https://youtu.be/VIDEO_ID` in chat.
+2. Check the destination and select **Allow once**.
+3. Follow the job in **Downloads**. Files go to the system Downloads folder under `Claudia` by default.
 
-## Code Verification
+Use videos you have permission to save. The current limit is 512 MiB per video. Playlists, live streams, and videos that require sign-in are outside the current scope. To change the destination, set `download_dir` under `[actions]` in `config.toml`. Choose an absolute path on a filesystem that supports hard links.
+
+## Local files
+
+| File | Default location |
+| --- | --- |
+| App settings | `~/.config/claudia/config.toml` |
+| Persona profile | `~/.config/claudia/profile.toml` |
+| API keys | `~/.config/claudia/secrets.toml` (mode `0600`) |
+| Chat and memory database | `~/.local/share/claudia/claudia.db` |
+| Notes | `~/.local/share/claudia/notes/` |
+
+You can also set credentials through `CLAUDIA_GEMINI_API_KEY` and `CLAUDIA_OPENAI_API_KEY`.
+
+## Development
+
+The app uses Tauri v2, Rust, Vanilla TypeScript, Vite, and SQLite.
 
 ```bash
 npx tsc --noEmit
@@ -68,3 +57,5 @@ cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 git diff --check
 ```
+
+[Manual test checklist](docs/testing-checklist.md) · [Stabilization notes](docs/polishing-and-stabilization-plan.md) · [YouTube implementation notes](docs/m11-youtube-download-plan.md)
