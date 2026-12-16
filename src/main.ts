@@ -560,7 +560,7 @@ async function bootstrap(): Promise<void> {
         if (message.emotion) syncExpression(message.emotion);
       }
     },
-    onConfirmAction: (actionId, alwaysAllow) => confirmLocalAction(actionId, alwaysAllow),
+    onConfirmAction: confirmLocalAction,
     onRejectAction: (actionId) => rejectLocalAction(actionId),
   });
 

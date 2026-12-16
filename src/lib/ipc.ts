@@ -501,13 +501,17 @@ export async function setFocusMode(
   });
 }
 
+export type DownloadQuality = "standard" | "ultra_hd";
+
 export async function confirmLocalAction(
   actionId: string,
   alwaysAllow = false,
+  downloadQuality?: DownloadQuality,
 ): Promise<ActionExecutionResult> {
   return invoke<ActionExecutionResult>("confirm_local_action", {
     actionId,
     alwaysAllow,
+    downloadQuality,
   });
 }
 

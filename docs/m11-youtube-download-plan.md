@@ -26,7 +26,7 @@ Desain ini bisa diterapkan karena Claudia sudah memiliki antrean konfirmasi satu
 ### Batas MVP
 
 - Satu video publik per permintaan, dari URL `youtube.com/watch`, `youtube.com/shorts/…`, atau `youtu.be/…` dan subdomain YouTube yang diizinkan secara eksplisit. Unduhan berurutan dengan maksimal satu job aktif.
-- Target awal MP4 sampai 720p dengan audio. Jika format yang sesuai tidak tersedia, tampilkan pesan yang jelas. Default tujuan mengikuti folder Downloads pengguna dari XDG dengan subfolder `Claudia`. Jika folder Downloads tidak dapat ditentukan, minta pengguna menetapkan folder lewat konfigurasi lokal sebelum melanjutkan.
+- Mode standar mengunduh MP4 sampai 720p dengan audio. Kartu konfirmasi juga menawarkan pilihan kualitas hingga 4K (2160p). Pilihan 4K mengambil resolusi tertinggi yang tersedia dalam batas itu dan memakai codec yang bisa digabungkan ke MP4, termasuk AV1 dan VP9. Jika format yang sesuai tidak tersedia, tampilkan pesan yang jelas. Default tujuan mengikuti folder Downloads pengguna dari XDG dengan subfolder `Claudia`. Jika folder Downloads tidak dapat ditentukan, minta pengguna menetapkan folder lewat konfigurasi lokal sebelum melanjutkan.
 - Scope ini mengecualikan playlist, batch, live stream, MP3, subtitle, pemotongan video, login YouTube, cookie browser, proxy yang disetel lewat chat, dan pemasangan atau pembaruan otomatis alat. Konten yang memerlukan login, akses khusus, atau pembatasan akses tetap ditolak.
 
 ## Pekerjaan implementasi setelah disetujui

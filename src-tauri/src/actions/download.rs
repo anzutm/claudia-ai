@@ -24,13 +24,46 @@ use crate::config::ActionsConfig;
 
 const EVENT: &str = "claudia://download-changed";
 const MIB: u64 = 1024 * 1024;
-const FILE_LIMIT: u64 = 512 * MIB;
-const STAGING_LIMIT: u64 = 1536 * MIB;
 const MIN_FREE: u64 = 256 * MIB;
 const JOB_LIMIT: Duration = Duration::from_secs(30 * 60);
 const JOB_HISTORY: usize = 8;
 const TITLE_LIMIT: usize = 200;
 const OEMBED_LIMIT: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadQuality {
+    #[default]
+    Standard,
+    UltraHd,
+}
+
+impl DownloadQuality {
+    fn max_height(self) -> u64 {
+        match self {
+            Self::Standard => 720,
+            Self::UltraHd => 2160,
+        }
+    }
+
+    fn file_limit(self) -> u64 {
+        match self {
+            Self::Standard => 512 * MIB,
+            Self::UltraHd => 2048 * MIB,
+        }
+    }
+
+    fn staging_limit(self) -> u64 {
+        self.file_limit() * 3
+    }
+
+    fn format_selector(self) -> &'static str {
+        match self {
+            Self::Standard => "bv[height<=720][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4][vcodec^=avc1]",
+            Self::UltraHd => "bv*[height<=2160][vcodec~='^(av01|vp0?9|avc1)']+ba[ext=m4a]/b[height<=2160][ext=mp4]",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadRequest {
@@ -46,7 +79,7 @@ impl DownloadRequest {
 
     pub fn summary(&self) -> String {
         format!(
-            "{} · MP4 up to 720p · {}",
+            "{} · MP4 · {}",
             self.title.as_deref().unwrap_or("YouTube video"),
             self.destination.display()
         )
@@ -347,6 +380,7 @@ impl Downloads {
         request: DownloadRequest,
         config: &ActionsConfig,
         app: AppHandle,
+        quality: DownloadQuality,
     ) -> Result<String, String> {
         if !config.enabled {
             return Err("Local actions are disabled.".into());
@@ -389,7 +423,7 @@ impl Downloads {
         let _ = app.emit_to("main", EVENT, snapshot);
         let job_id = id.clone();
         tauri::async_runtime::spawn(async move {
-            let result = download(&request, &job_id, receiver.clone(), &app).await;
+            let result = download(&request, &job_id, receiver.clone(), &app, quality).await;
             finish(&app, &job_id, result, *receiver.borrow());
         });
         Ok(id)
@@ -525,7 +559,7 @@ fn try_lock_file(file: &File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
-fn prepare(request: &DownloadRequest, id: &str) -> DownloadResult<(PathBuf, Staging, String)> {
+fn prepare(request: &DownloadRequest, id: &str, quality: DownloadQuality) -> DownloadResult<(PathBuf, Staging, String)> {
     fs::create_dir_all(&request.destination)
         .map_err(|_| "Could not create the download folder.")?;
     let folder = fs::canonicalize(&request.destination)
@@ -534,8 +568,12 @@ fn prepare(request: &DownloadRequest, id: &str) -> DownloadResult<(PathBuf, Stag
         return Err("Use a direct folder path for downloads without symlinks.".into());
     }
     cleanup_stale_staging(&folder);
-    if free_bytes(&folder).is_none_or(|free| free < STAGING_LIMIT + MIN_FREE) {
-        return Err("The download folder needs at least 1.75 GiB of free space.".into());
+    let required = quality.staging_limit() + MIN_FREE;
+    if free_bytes(&folder).is_none_or(|free| free < required) {
+        return Err(DownloadError::Failed(format!(
+            "The download folder needs at least {:.2} GiB of free space for this quality.",
+            required as f64 / (1024 * MIB) as f64
+        )));
     }
     let filename = format!("{}.mp4", request.video_id);
     if let Some(name) = request.title.as_deref().and_then(titled_filename)
@@ -579,7 +617,7 @@ fn executable(name: &str) -> DownloadResult<PathBuf> {
         })
 }
 
-fn worker(program: &Path, stage: &Path) -> Command {
+fn worker(program: &Path, stage: &Path, quality: DownloadQuality) -> Command {
     let mut command = Command::new(program);
     command
         .current_dir(stage)
@@ -610,11 +648,12 @@ fn worker(program: &Path, stage: &Path) -> Command {
         command.env_remove(variable);
     }
     // pre_exec calls only the async-signal-safe setrlimit syscall in the child.
+    let file_limit = quality.file_limit();
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let limit = libc::rlimit {
-                rlim_cur: FILE_LIMIT,
-                rlim_max: FILE_LIMIT,
+                rlim_cur: file_limit,
+                rlim_max: file_limit,
             };
             if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -668,7 +707,10 @@ async fn read_lines(
 
 fn classify_error(line: &str) -> Option<&'static str> {
     let line = line.to_ascii_lowercase();
-    if line.contains("no space left") || line.contains("file size limit") {
+    if line.contains("no space left")
+        || line.contains("file size limit")
+        || line.contains("larger than max-filesize")
+    {
         Some("The download exceeded its disk or file size limit.")
     } else if line.contains("challenge solver")
         || line.contains("javascript runtime")
@@ -688,7 +730,7 @@ fn classify_error(line: &str) -> Option<&'static str> {
             "This video is unavailable or requires access outside the public-video download scope.",
         )
     } else if line.contains("requested format") {
-        Some("No compatible MP4 video and audio are available at up to 720p.")
+        Some("No compatible MP4 video and audio are available for this quality.")
     } else if line.contains("timed out")
         || line.contains("unable to download")
         || line.contains("connection")
@@ -699,8 +741,8 @@ fn classify_error(line: &str) -> Option<&'static str> {
     }
 }
 
-fn guarded_filesystem(stage: &Path) -> DownloadResult<()> {
-    if staging_bytes(stage).is_ok_and(|size| size <= STAGING_LIMIT)
+fn guarded_filesystem(stage: &Path, quality: DownloadQuality) -> DownloadResult<()> {
+    if staging_bytes(stage).is_ok_and(|size| size <= quality.staging_limit())
         && free_bytes(stage).is_some_and(|free| free >= MIN_FREE)
     {
         Ok(())
@@ -714,6 +756,7 @@ async fn await_worker(
     stage: &Path,
     cancel: &mut watch::Receiver<bool>,
     deadline: tokio::time::Instant,
+    quality: DownloadQuality,
 ) -> DownloadResult<bool> {
     let mut disk_check = tokio::time::interval(Duration::from_secs(1));
     let outcome = loop {
@@ -724,7 +767,7 @@ async fn await_worker(
                 break result.map(|status| status.success()).map_err(|_| "Could not wait for the download tool.".into());
             },
             _ = tokio::time::sleep_until(deadline) => break Err("The download timed out.".into()),
-            _ = disk_check.tick() => if let Err(err) = guarded_filesystem(stage) { break Err(err); },
+            _ = disk_check.tick() => if let Err(err) = guarded_filesystem(stage, quality) { break Err(err); },
         }
     };
     if outcome.is_err() {
@@ -748,6 +791,7 @@ async fn download(
     id: &str,
     mut cancel: watch::Receiver<bool>,
     app: &AppHandle,
+    quality: DownloadQuality,
 ) -> DownloadResult<(PathBuf, String)> {
     if *cancel.borrow() {
         return Err(DownloadError::Cancelled);
@@ -756,9 +800,12 @@ async fn download(
     let ffmpeg = executable("ffmpeg")?;
     let ffprobe = executable("ffprobe")?;
     let deno = executable("deno")?;
-    let (folder, stage, file_name) = prepare(request, id)?;
+    let (folder, stage, file_name) = prepare(request, id, quality)?;
     let deadline = tokio::time::Instant::now() + JOB_LIMIT;
-    let mut cmd = worker(&yt, &stage.0);
+    let mut cmd = worker(&yt, &stage.0, quality);
+    if matches!(quality, DownloadQuality::UltraHd) {
+        cmd.args(["--format-sort-force", "--format-sort", "height,fps"]);
+    }
     cmd.args([
         "--ignore-config",
         "--no-plugin-dirs",
@@ -781,7 +828,7 @@ async fn download(
         "--fragment-retries",
         "2",
         "--max-filesize",
-        "512M",
+        &format!("{}M", quality.file_limit() / MIB),
         "--newline",
         "--progress",
         "--progress-delta",
@@ -795,7 +842,7 @@ async fn download(
         "--print",
         "before_dl:CLAUDIA_TITLE:%(.{title,artist,track,uploader})j",
         "-f",
-        "bv[height<=720][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4][vcodec^=avc1]",
+        quality.format_selector(),
         "--merge-output-format",
         "mp4",
         "--ffmpeg-location",
@@ -876,7 +923,7 @@ async fn download(
         Ok::<_, std::io::Error>(message)
     });
 
-    let success = await_worker(&mut child, &stage.0, &mut cancel, deadline).await;
+    let success = await_worker(&mut child, &stage.0, &mut cancel, deadline, quality).await;
     let (confirmed, title) = finish_reader(output_task).await.unwrap_or_default();
     let diagnostic = finish_reader(error_task).await.flatten();
     if !success? || !confirmed {
@@ -886,12 +933,12 @@ async fn download(
             )
             .into());
     }
-    guarded_filesystem(&stage.0)?;
+    guarded_filesystem(&stage.0, quality)?;
     let meta = fs::symlink_metadata(&expected).map_err(|_| "The downloaded file is missing.")?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > FILE_LIMIT {
-        return Err("The downloaded file is invalid or exceeds 512 MiB.".into());
+    if !meta.is_file() || meta.len() == 0 || meta.len() > quality.file_limit() {
+        return Err("The downloaded file is invalid or exceeds the size limit for this quality.".into());
     }
-    verify_video(&ffprobe, &stage.0, &expected, &mut cancel, deadline).await?;
+    verify_video(&ffprobe, &stage.0, &expected, &mut cancel, deadline, quality).await?;
     let file_name = title
         .as_deref()
         .and_then(titled_filename)
@@ -948,8 +995,9 @@ async fn verify_video(
     path: &Path,
     cancel: &mut watch::Receiver<bool>,
     deadline: tokio::time::Instant,
+    quality: DownloadQuality,
 ) -> DownloadResult<()> {
-    let mut cmd = worker(program, stage);
+    let mut cmd = worker(program, stage, quality);
     cmd.args([
         "-v",
         "error",
@@ -973,15 +1021,15 @@ async fn verify_video(
         Ok(buf)
     });
     let deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(15));
-    let success = await_worker(&mut child, stage, cancel, deadline).await;
+    let success = await_worker(&mut child, stage, cancel, deadline, quality).await;
     let data = finish_reader(reader).await;
-    if !success? || !data.as_deref().is_some_and(valid_video) {
-        return Err("The result was not a verified MP4 with video and audio at up to 720p.".into());
+    if !success? || !data.as_deref().is_some_and(|raw| valid_video(raw, quality)) {
+        return Err("The result was not a verified MP4 with video and audio within the selected resolution.".into());
     }
     Ok(())
 }
 
-fn valid_video(raw: &[u8]) -> bool {
+fn valid_video(raw: &[u8], quality: DownloadQuality) -> bool {
     let Ok(data) = serde_json::from_slice::<serde_json::Value>(raw) else {
         return false;
     };
@@ -999,7 +1047,7 @@ fn valid_video(raw: &[u8]) -> bool {
                 && video.all(|stream| {
                     stream["height"]
                         .as_u64()
-                        .is_some_and(|height| (1..=720).contains(&height))
+                        .is_some_and(|height| (1..=quality.max_height()).contains(&height))
                 })
         })
 }
@@ -1121,7 +1169,8 @@ mod tests {
     async fn cancellation_does_not_wait_for_worker_output() {
         let stage = Staging(std::env::temp_dir().join(Uuid::new_v4().to_string()), None);
         fs::create_dir(&stage.0).unwrap();
-        let mut child = worker(Path::new("/usr/bin/sleep"), &stage.0)
+        let quality = DownloadQuality::Standard;
+        let mut child = worker(Path::new("/usr/bin/sleep"), &stage.0, quality)
             .arg("30")
             .spawn()
             .unwrap();
@@ -1134,6 +1183,7 @@ mod tests {
                 &stage.0,
                 &mut cancel,
                 tokio::time::Instant::now() + Duration::from_secs(30),
+                quality,
             ),
         )
         .await
@@ -1144,10 +1194,21 @@ mod tests {
 
     #[test]
     fn final_probe_requires_video_within_limit_and_audio() {
-        assert!(valid_video(br#"{"format":{"format_name":"mov,mp4"},"streams":[{"codec_type":"video","height":720},{"codec_type":"audio"}]}"#));
-        assert!(!valid_video(br#"{"format":{"format_name":"mp4"},"streams":[{"codec_type":"video","height":1080},{"codec_type":"audio"}]}"#));
+        use DownloadQuality::{Standard, UltraHd};
+        let probe = |height, quality| {
+            let video = format!(
+                r#"{{"format":{{"format_name":"mov,mp4"}},"streams":[{{"codec_type":"video","height":{height}}},{{"codec_type":"audio"}}]}}"#
+            );
+            valid_video(video.as_bytes(), quality)
+        };
+        assert!(probe(720, Standard));
+        assert!(!probe(1080, Standard));
+        assert!(probe(1080, UltraHd));
+        assert!(probe(2160, UltraHd));
+        assert!(!probe(4320, UltraHd));
         assert!(!valid_video(
-            br#"{"format":{"format_name":"mp4"},"streams":[{"codec_type":"video","height":720}]}"#
+            br#"{"format":{"format_name":"mp4"},"streams":[{"codec_type":"video","height":720}]}"#,
+            UltraHd,
         ));
         assert_eq!(progress_value("99/100"), Some(99));
         assert_eq!(progress_value("200/100"), Some(99));

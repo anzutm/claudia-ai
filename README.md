@@ -72,11 +72,14 @@ Send this in chat with the video ID replaced.
 unduh https://youtu.be/VIDEO_ID
 ```
 
-Check the video title and destination, then select **Allow once**. Claudia names the MP4 after the video title when available. Open **Downloads** to track progress, cancel the job or show the saved file in its folder.
+Check the video title and destination, choose the quality, then select **Allow once**. Claudia names the MP4 after the video title when available. Open **Downloads** to track progress, cancel the job or show the saved file in its folder.
 
-| Format | Resolution | Size limit | Default folder |
-| :--- | :--- | :--- | :--- |
-| MP4 | Up to 720p | 512 MiB | `Downloads/Claudia` |
+| MP4 quality | File size limit |
+| :--- | :--- |
+| Up to 720p (default) | 512 MiB |
+| Best available up to 4K (2160p) | 2 GiB |
+
+The 4K option picks the highest compatible resolution up to 2160p. It needs 6.25 GiB of free space for downloading and merging. Files go to `Downloads/Claudia` by default.
 
 <details>
 <summary>Supported videos and custom folders</summary>

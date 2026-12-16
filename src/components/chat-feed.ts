@@ -7,6 +7,7 @@ import {
   type LiveCardHint,
   type MessageRecord,
   type PendingActionPayload,
+  type DownloadQuality,
   type ReplyPreview,
 } from "../lib/ipc";
 import { renderSafeMessageContent } from "../lib/safe-render";
@@ -22,7 +23,11 @@ export interface ChatFeedCallbacks {
   onRetry: () => void;
   onOpenApiKey: () => void;
   onResumeRead: (id: string, alwaysAllow?: boolean) => Promise<void>;
-  onConfirmAction: (actionId: string, alwaysAllow: boolean) => Promise<ActionExecutionResult>;
+  onConfirmAction: (
+    actionId: string,
+    alwaysAllow: boolean,
+    downloadQuality?: DownloadQuality,
+  ) => Promise<ActionExecutionResult>;
   onRejectAction: (actionId: string) => Promise<ActionExecutionResult>;
 }
 
@@ -469,6 +474,16 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       const statusText = document.createElement("span");
       statusText.className = "action-card-status is-hidden";
 
+      const qualitySelect = action.action === "download_youtube" ? document.createElement("select") : null;
+      if (qualitySelect) {
+        qualitySelect.className = "modal-select";
+        qualitySelect.setAttribute("aria-label", "Download quality");
+        qualitySelect.append(
+          new Option("Up to 720p · 512 MiB", "standard"),
+          new Option("Best available up to 4K · 2 GiB", "ultra_hd"),
+        );
+      }
+
       let settled = false;
       const handleDecision = async (approved: boolean, alwaysAllow: boolean) => {
         if (settled) return;
@@ -477,6 +492,10 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
         allowBtn.disabled = true;
         alwaysAllowBtn.disabled = true;
         rejectBtn.disabled = true;
+        if (qualitySelect) qualitySelect.disabled = true;
+        const quality = qualitySelect
+          ? (qualitySelect.value === "ultra_hd" ? "ultra_hd" : "standard")
+          : undefined;
 
         try {
           if (approved && action.sends_to_provider) {
@@ -488,7 +507,7 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
             return;
           }
           const result = approved
-            ? await callbacks.onConfirmAction(action.id, alwaysAllow)
+            ? await callbacks.onConfirmAction(action.id, alwaysAllow, quality)
             : await callbacks.onRejectAction(action.id);
 
           allowBtn.classList.add("is-hidden");
@@ -545,7 +564,9 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       footer.append(rejectBtn, allowBtn);
       if (action.action !== "close_app" && action.action !== "download_youtube") footer.append(persistent);
       footer.append(statusText);
-      card.append(top, reason, footer);
+      card.append(top, reason);
+      if (qualitySelect) card.append(qualitySelect);
+      card.append(footer);
 
       messagesList.append(card);
       scrollToBottom(true);

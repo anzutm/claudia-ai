@@ -5,12 +5,13 @@ use crate::actions::{
     run_direct_timer_action, ActionExecutionResult, DirectControlStatus, PendingActionStore,
 };
 use crate::config::ConfigState;
-use crate::actions::{download::{DownloadSnapshot, Downloads}, validator::ValidatedAction};
+use crate::actions::{download::{DownloadQuality, DownloadSnapshot, Downloads}, validator::ValidatedAction};
 
 #[tauri::command]
 pub async fn confirm_local_action(
     action_id: String,
     always_allow: Option<bool>,
+    download_quality: Option<DownloadQuality>,
     store: State<'_, PendingActionStore>,
     config_state: State<'_, ConfigState>,
     downloads: State<'_, Downloads>,
@@ -23,7 +24,7 @@ pub async fn confirm_local_action(
             return Err("Video downloads require one-time confirmation.".into());
         }
         let config = config_state.snapshot()?;
-        let job_id = downloads.start(request, &config.actions, app)?;
+        let job_id = downloads.start(request, &config.actions, app, download_quality.unwrap_or_default())?;
         return Ok(ActionExecutionResult {
             action_id, status: "queued".into(), message: "Download queued.".into(),
             live_card_hint: None, download_job_id: Some(job_id),
