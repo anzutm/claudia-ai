@@ -52,6 +52,8 @@
 
   /* Radii & Spacing */
   --radius-window: 21px;
+  --dialog-inset: 18px;
+  --scroll-thumb: #ffffff40;
   --radius-card: 14px;
   --radius-input: 17px;
   --radius-bubble: 16px;

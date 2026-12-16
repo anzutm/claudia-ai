@@ -11,8 +11,7 @@
     "dev:linux": "if [ -z \"$WAYLAND_DISPLAY\" ] || [ \"$GDK_BACKEND\" = x11 ]; then export WEBKIT_DISABLE_DMABUF_RENDERER=${WEBKIT_DISABLE_DMABUF_RENDERER:-1}; fi; tauri dev"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/api": "^2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

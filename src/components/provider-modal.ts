@@ -1,3 +1,4 @@
+import { bindModalDismissal } from "../lib/modal";
 import type { LocalOllamaModel, ProviderSettingsPayload, UpdateProviderRequest } from "../lib/ipc";
 
 const GEMINI_PRESETS = [
@@ -38,20 +39,17 @@ export interface ProviderModalActions {
 
 export interface ProviderModalController {
   element: HTMLElement;
-  isOpen: () => boolean;
   open: (settings: ProviderSettingsPayload) => void;
-  close: () => void;
+  updateGeminiKeyStatus: (status: ProviderSettingsPayload["gemini_key_status"]) => void;
 }
 
 export function createProviderModal(actions: ProviderModalActions): ProviderModalController {
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop is-hidden";
+  const backdrop = document.createElement("dialog");
+  backdrop.className = "modal-backdrop";
 
   const dialog = document.createElement("section");
   dialog.className = "modal-card modal-card-wide";
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "AI Provider and Model");
+  backdrop.setAttribute("aria-label", "AI Provider and Model");
 
   const head = document.createElement("div");
   head.className = "modal-head";
@@ -311,7 +309,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   };
 
   const close = () => {
-    backdrop.classList.add("is-hidden");
+    backdrop.close();
     openaiKeyInput.value = "";
     clearOpenaiKey = false;
     setFeedback(null);
@@ -324,16 +322,9 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
     void loadLocalOllamaModels();
   });
   closeBtn.addEventListener("click", close);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      close();
-    }
-  });
+  bindModalDismissal(backdrop, close);
 
-  openGeminiKeyBtn.addEventListener("click", () => {
-    close();
-    actions.onOpenGeminiKey();
-  });
+  openGeminiKeyBtn.addEventListener("click", actions.onOpenGeminiKey);
 
   clearOpenaiKeyBtn.addEventListener("click", () => {
     clearOpenaiKey = true;
@@ -382,9 +373,15 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       });
   });
 
+  const updateGeminiKeyStatus = (status: ProviderSettingsPayload["gemini_key_status"]) => {
+    geminiKeyStatus.textContent = status.has_api_key
+      ? `Gemini key active (${status.masked_preview ?? "••••"})`
+      : "Gemini key not set";
+  };
+
   return {
     element: backdrop,
-    isOpen: () => !backdrop.classList.contains("is-hidden"),
+    updateGeminiKeyStatus,
     open(settings: ProviderSettingsPayload) {
       geminiModelInput.value = settings.gemini_model;
       syncPresetHighlight();
@@ -395,9 +392,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       syncOpenAiModelMode();
       void loadLocalOllamaModels(settings.openai_model);
 
-      geminiKeyStatus.textContent = settings.gemini_key_status.has_api_key
-        ? `Gemini key active (${settings.gemini_key_status.masked_preview ?? "••••"})`
-        : "Gemini key not set";
+      updateGeminiKeyStatus(settings.gemini_key_status);
 
       openaiKeyStatus.textContent = settings.openai_key_status.has_api_key
         ? `Key saved (${settings.openai_key_status.masked_preview ?? "••••"})`
@@ -407,8 +402,7 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
 
       selectTab(settings.active_provider === "openai_compat" ? "openai_compat" : "gemini");
       setFeedback(null);
-      backdrop.classList.remove("is-hidden");
+      if (!backdrop.open) backdrop.showModal();
     },
-    close,
   };
 }

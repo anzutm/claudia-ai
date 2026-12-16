@@ -32,7 +32,7 @@ html,body {
   display:flex; align-items:center; gap:7px;
 }
 .peek-head { flex:none; padding-left:6px; gap:3px; margin-bottom:4px }
-.peek-head strong { font-weight:600; letter-spacing:-.2px; margin-right:auto }
+.peek-head strong { min-width:0; font-weight:600; letter-spacing:-.2px; margin-right:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .peek-action-btn {
   display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none;
   padding:0 11px; min-height:32px; border:0; border-radius:10px;
@@ -47,9 +47,9 @@ html,body {
 .peek-action-btn-primary:hover:enabled,.peek-chip-btn:first-child:hover:enabled { background:#fafafa }
 .peek-chip-btn:disabled { opacity:.65 }
 .peek-response { display:flex; flex-direction:column; min-height:0; overflow:auto }
-.peek-transcript { min-height:22px }
+.peek-transcript { min-height:22px; overscroll-behavior:contain }
 .peek-transcript:focus-visible { outline:1px solid var(--accent); outline-offset:-1px }
-.peek-ask,.peek-transcript { overflow:auto; scrollbar-width:thin }
+.peek-ask,.peek-transcript { overflow:auto; scrollbar-width:thin; scrollbar-color:var(--scroll-thumb) transparent }
 .peek-ask-row {
   background:var(--bg-input); border-radius:13px; border:1px solid var(--border-input);
   padding:2px 2px 2px 12px; margin:2px; transition:border-color .16s,box-shadow .16s;
@@ -70,7 +70,7 @@ html,body {
   margin:0 6px 8px; padding:0 8px; border-left:2px solid #d4d4d866;
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
-.peek-bubble-text.is-updating,.peek-ask-row { animation:arrive .16s var(--spring) }
+
 .peek-bubble-actions,.peek-bubble-chips { flex-wrap:wrap }
 .peek-bubble-actions { padding-left:4px; flex:none; margin-top:3px }
 .peek-bubble-chips { display:contents }
@@ -80,3 +80,9 @@ html,body {
 .peek-panel.is-ask-mode { padding-block:4px 6px }
 .peek-ask:not(.waiting) .peek-ask-status { color:#ffc0ae }
 .peek-ask-status { padding-top:4px }
+
+@media (max-width: 320px) {
+  .peek-root { gap:5px }
+  .peek-panel { padding-inline:6px }
+  .peek-head { padding-left:2px }
+}

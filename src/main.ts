@@ -1,3 +1,4 @@
+import { createDownloadPanel } from "./components/downloads";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { createApiKeyModal } from "./components/api-key-modal";
 import { createChatFeed } from "./components/chat-feed";
@@ -167,31 +168,13 @@ async function bootstrap(): Promise<void> {
   window.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
+      if (root.querySelector(".modal-backdrop[open]")) return;
       closeMobileSidebar();
       searchModalController?.open();
       return;
     }
     if (event.key === "Escape") {
-      if (searchModalController?.isOpen()) {
-        searchModalController.close();
-        return;
-      }
-      if (memoryModalController?.isOpen()) {
-        memoryModalController.close();
-        return;
-      }
-      if (apiKeyModalController?.isOpen()) {
-        apiKeyModalController.close();
-        return;
-      }
-      if (providerModalController?.isOpen()) {
-        providerModalController.close();
-        return;
-      }
-      if (!headerController.settings.classList.contains("is-hidden")) {
-        headerController.settings.classList.add("is-hidden");
-        return;
-      }
+      if (root.querySelector(".modal-backdrop[open]")) return;
       if (root.classList.contains("is-sidebar-open")) {
         closeMobileSidebar();
       }
@@ -304,13 +287,11 @@ async function bootstrap(): Promise<void> {
     );
     chatFeedController.showTyping();
 
-    const streamId =
-      currentProviderSettings?.active_provider === "openai_compat"
-        ? `stream-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-        : null;
+    const streamId = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeStreamId = streamId;
     streamedEls = [];
 
+    let committed = false;
     try {
       const response = await sendMessage({
         content: payload.text,
@@ -329,6 +310,7 @@ async function bootstrap(): Promise<void> {
         source: "main",
       });
 
+      committed = true;
       activeSessionId = response.session_id;
       activeStreamId = null;
       chatFeedController.replacePendingMessage(pendingEl, response.user_message, imageDataUrl);
@@ -372,11 +354,11 @@ async function bootstrap(): Promise<void> {
       streamedEls = [];
       chatFeedController.hideTyping();
       chatFeedController.removeElement(pendingEl);
-      lastFailedSubmit = payload;
+      lastFailedSubmit = committed ? null : payload;
 
       const message = err instanceof Error ? err.message : String(err);
       chatFeedController.showError(message, {
-        canRetry: true,
+        canRetry: !committed,
         showApiKeyButton: isApiKeyError(message),
       });
     } finally {
@@ -391,6 +373,7 @@ async function bootstrap(): Promise<void> {
     composerController.setReplyTarget(null);
     lastFailedSubmit = null;
 
+    setBusyState(true);
     try {
       const nextSession = await resetChatSession();
       activeSessionId = nextSession.session_id;
@@ -404,6 +387,8 @@ async function bootstrap(): Promise<void> {
         canRetry: false,
         showApiKeyButton: false,
       });
+    } finally {
+      setBusyState(false);
     }
   };
 
@@ -485,7 +470,9 @@ async function bootstrap(): Promise<void> {
   sidebarController = createSidebar({
     onClose: toggleMobileSidebar,
     onOpenMemory: () => memoryModalController.open(),
-    onOpenSettings: () => headerController.settings.classList.remove("is-hidden"),
+    onOpenSettings: () => {
+      if (!headerController.settings.open) headerController.settings.showModal();
+    },
     onOpenSearch: () => {
       closeMobileSidebar();
       searchModalController.open();
@@ -618,6 +605,7 @@ async function bootstrap(): Promise<void> {
     onClear: () => clearApiKey(),
     onStatusUpdated: (status) => {
       currentKeyStatus = status;
+      providerModalController.updateGeminiKeyStatus(status);
       headerController.setApiKeyConfigured(status.has_api_key);
       if (status.has_api_key) {
         chatFeedController.clearError();
@@ -672,6 +660,7 @@ async function bootstrap(): Promise<void> {
   chatColumn.append(
     headerController.element,
     chatFeedController.element,
+    createDownloadPanel(),
     composerController.element,
   );
 
@@ -686,29 +675,24 @@ async function bootstrap(): Promise<void> {
     searchModalController.element,
   );
 
-  // Native tab navigation must stay in the foremost sheet, including
-  // the API key dialog opened on top of the provider selector.
-  const sheets = Array.from(root.querySelectorAll<HTMLElement>(".modal-backdrop"));
-  let previousLayer: HTMLElement | null = null;
+  // Modal dialogs handle their own focus. Keep the mobile drawer isolated too.
+  let drawerWasOpen = false;
   const syncLayers = () => {
-    const top = sheets.filter(sheet => !sheet.classList.contains("is-hidden")).pop();
     const mobile = window.innerWidth < 900;
     const drawer = mobile && root.classList.contains("is-sidebar-open");
-    chatColumn.inert = !!top || drawer;
-    sidebarController.element.inert = !!top || (mobile ? !drawer : root.classList.contains("is-sidebar-collapsed"));
-    for (const sheet of sheets) sheet.inert = sheet !== top;
-    const layer = top ?? (drawer ? sidebarController.element : null);
-    if (layer && !layer.contains(document.activeElement)) {
-      const target = layer.querySelector<HTMLElement>(".modal-form input, input[type=search]")
-        ?? layer.querySelector<HTMLElement>("button:not([disabled])");
-      target?.focus({ preventScroll: true });
-    } else if (previousLayer && !layer) {
-      composerController.focus();
+    chatColumn.inert = drawer;
+    sidebarController.element.inert = mobile ? !drawer : root.classList.contains("is-sidebar-collapsed");
+    if (!root.querySelector(".modal-backdrop[open]")) {
+      if (drawer && !sidebarController.element.contains(document.activeElement)) {
+        sidebarController.element.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+      } else if (drawerWasOpen && !drawer) {
+        composerController.focus();
+      }
     }
-    previousLayer = layer;
+    drawerWasOpen = drawer;
   };
   const observer = new MutationObserver(syncLayers);
-  for (const layer of [root, ...sheets]) observer.observe(layer, { attributeFilter: ["class"] });
+  observer.observe(root, { attributeFilter: ["class"] });
   window.addEventListener("resize", syncLayers);
   syncLayers();
 
@@ -797,7 +781,7 @@ async function bootstrap(): Promise<void> {
 
   void listen<ToolStatusEvent>("claudia://tool-status", (event) => {
     const payload = event.payload;
-    if (payload.stream_id && activeStreamId && payload.stream_id !== activeStreamId) {
+    if (!activeStreamId || payload.stream_id !== activeStreamId) {
       return;
     }
 

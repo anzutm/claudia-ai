@@ -5,6 +5,7 @@ use crate::actions::{
     run_direct_timer_action, ActionExecutionResult, DirectControlStatus, PendingActionStore,
 };
 use crate::config::ConfigState;
+use crate::actions::{download::{DownloadSnapshot, Downloads}, validator::ValidatedAction};
 
 #[tauri::command]
 pub async fn confirm_local_action(
@@ -12,11 +13,28 @@ pub async fn confirm_local_action(
     always_allow: Option<bool>,
     store: State<'_, PendingActionStore>,
     config_state: State<'_, ConfigState>,
+    downloads: State<'_, Downloads>,
     app: AppHandle,
 ) -> Result<ActionExecutionResult, String> {
     let validated = store.take_valid(action_id.trim())?;
 
-    if always_allow.unwrap_or(false) {
+    if let ValidatedAction::DownloadYoutube(request) = validated {
+        if always_allow == Some(true) {
+            return Err("Video downloads require one-time confirmation.".into());
+        }
+        let config = config_state.snapshot()?;
+        let job_id = downloads.start(request, &config.actions, app)?;
+        return Ok(ActionExecutionResult {
+            action_id, status: "queued".into(), message: "Download queued.".into(),
+            live_card_hint: None, download_job_id: Some(job_id),
+        });
+    }
+
+    let close = validated.action_type() == "close_app";
+    if close && !config_state.snapshot()?.actions.enabled {
+        return Err("Local actions are disabled.".into());
+    }
+    if always_allow.unwrap_or(false) && !close {
         config_state.add_always_allowed_action(validated.action_type())?;
     }
 
@@ -24,15 +42,17 @@ pub async fn confirm_local_action(
     match execute_validated_action(validated, &app).await {
         Ok(message) => Ok(ActionExecutionResult {
             action_id,
-            status: "executed".to_string(),
+            status: if close { "requested" } else { "executed" }.to_string(),
             message,
             live_card_hint: hint,
+            download_job_id: None,
         }),
         Err(message) => Ok(ActionExecutionResult {
             action_id,
             status: "failed".to_string(),
             message,
             live_card_hint: None,
+            download_job_id: None,
         }),
     }
 }
@@ -50,6 +70,7 @@ pub fn reject_local_action(
         status: "rejected".to_string(),
         message: "Action cancelled by user.".to_string(),
         live_card_hint: None,
+        download_job_id: None,
     })
 }
 
@@ -64,4 +85,29 @@ pub async fn run_direct_timer_control(
     app: AppHandle,
 ) -> Result<DirectControlStatus, String> {
     run_direct_timer_action(&command, &app).await
+}
+
+
+#[tauri::command]
+pub fn list_downloads(downloads: State<'_, Downloads>) -> Result<Vec<DownloadSnapshot>, String> {
+    downloads.list()
+}
+
+#[tauri::command]
+pub fn cancel_download(id: String, downloads: State<'_, Downloads>) -> Result<(), String> {
+    downloads.cancel(&id)
+}
+
+#[tauri::command]
+pub async fn show_download_folder(id: String, downloads: State<'_, Downloads>) -> Result<(), String> {
+    let folder = downloads.saved_folder(&id)?;
+    let mut command = tokio::process::Command::new("xdg-open");
+    command.arg(folder).kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    match tokio::time::timeout(std::time::Duration::from_secs(5), command.status()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        _ => Err("Could not open the download folder.".into()),
+    }
 }

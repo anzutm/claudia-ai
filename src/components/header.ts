@@ -1,3 +1,4 @@
+import { bindModalDismissal } from "../lib/modal";
 import { bindPopup, icon } from "./ambang";
 import type {
   FocusSnapshot,
@@ -23,7 +24,7 @@ export interface HeaderActions {
 
 export interface HeaderController {
   element: HTMLElement;
-  settings: HTMLElement;
+  settings: HTMLDialogElement;
   setContext: (enabled: boolean) => void;
   setTint: (enabled: boolean) => void;
   setModel: (model: string) => void;
@@ -205,19 +206,21 @@ export function createHeader(actionsConfig: HeaderActions): HeaderController {
   menu.className = "popup options";
   bindPopup(more, menu);
 
-  const settings = document.createElement("div");
-  settings.className = "modal-backdrop is-hidden";
-  settings.innerHTML = `<section class="modal-card settings" role="dialog" aria-modal="true" aria-label="Settings">
+  const settings = document.createElement("dialog");
+  settings.className = "modal-backdrop";
+  settings.setAttribute("aria-label", "Settings");
+  settings.innerHTML = `<section class="modal-card settings">
     <div class="modal-head"><h2 class="modal-title">Settings</h2>
       <button class="icon-btn" aria-label="Close settings">${icon("close")}</button>
     </div>
   </section>`;
   const card = settings.querySelector("section")!;
-  const closeSettings = () => settings.classList.add("is-hidden");
+  const closeSettings = () => settings.close();
   card.querySelector("button")!.onclick = closeSettings;
-  settings.addEventListener("click", e => { if (e.target === settings) closeSettings(); });
+  bindModalDismissal(settings, closeSettings);
   const preferences = createActionButton("Settings", "Settings", icon("settings"), () => {
-    settings.classList.remove("is-hidden");
+    more.focus();
+    if (!settings.open) settings.showModal();
   });
   const provider = createActionButton("Provider and model", "Provider and model", icon("model"),
     actionsConfig.onOpenProvider);

@@ -1,4 +1,7 @@
 pub mod app_index;
+pub mod download;
+mod launcher;
+pub use launcher::LaunchedApps;
 pub mod validator;
 pub mod web_search;
 
@@ -13,7 +16,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
-use crate::config::ActionsConfig;
 use crate::context::clipboard::read_wl_clipboard;
 use crate::db::queries::{get_active_session, insert_message};
 use crate::db::DbState;
@@ -22,7 +24,7 @@ use crate::llm::ToolRequest;
 use crate::overlay::{dispatch_peek_bubble, OverlayState, PeekActionChip, PeekBubbleEvent};
 use crate::proactive::{ProactiveMessageEvent, EVENT_PROACTIVE_MESSAGE};
 use tauri::Emitter;
-use validator::{validate_tool_request, PomodoroCommand, ValidatedAction};
+use validator::{PomodoroCommand, ValidatedAction};
 
 const ACTION_EXPIRY_SECS: i64 = 600;
 const ACTION_CLI_TIMEOUT: Duration = Duration::from_secs(2);
@@ -52,6 +54,8 @@ pub struct ActionExecutionResult {
     pub status: String,
     pub message: String,
     pub live_card_hint: Option<LiveCardHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_job_id: Option<String>,
 }
 
 pub fn build_live_card_hint(action: &ValidatedAction) -> Option<LiveCardHint> {
@@ -103,19 +107,19 @@ fn now_epoch_secs() -> i64 {
 }
 
 impl PendingActionStore {
+    pub fn clear(&self) -> Result<(), String> {
+        self.0
+            .lock()
+            .map_err(|_| "Action store unavailable.")?
+            .clear();
+        Ok(())
+    }
+
     pub fn try_enqueue(
         &self,
         req: &ToolRequest,
-        config: &ActionsConfig,
+        validated: ValidatedAction,
     ) -> Option<PendingActionPayload> {
-        let validated = match validate_tool_request(req, config) {
-            Ok(action) => action,
-            Err(reason) => {
-                eprintln!("[claudia][actions] rejected unsafe tool_request: {}", reason);
-                return None;
-            }
-        };
-
         let now = now_epoch_secs();
         let expires_at = now + ACTION_EXPIRY_SECS;
         let id = Uuid::new_v4().to_string();
@@ -153,11 +157,7 @@ impl PendingActionStore {
 
         let stored = guard
             .remove(action_id)
-            .ok_or_else(|| "Permintaan aksi sudah kedaluwarsa atau tidak ditemukan.".to_string())?;
-
-        if stored.expires_at <= now {
-            return Err("Permintaan aksi sudah kedaluwarsa.".to_string());
-        }
+            .ok_or_else(|| "This request expired or was already handled.".to_string())?;
 
         Ok(stored.validated)
     }
@@ -178,6 +178,7 @@ pub async fn execute_validated_action(
     app: &AppHandle,
 ) -> Result<String, String> {
     match action {
+        ValidatedAction::DownloadYoutube(_) => Err("Download approval is required.".into()),
         ValidatedAction::OpenUrl { url } => {
             std::process::Command::new("xdg-open")
                 .arg(&url)
@@ -436,41 +437,15 @@ pub async fn execute_validated_action(
             desktop_id,
             display_name,
             desktop_path,
+            exec_basename,
         } => {
-            let mut launched = false;
-            if let Ok(mut child) = std::process::Command::new("gtk-launch")
-                .arg(&desktop_id)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                // Brief check for immediate failure (e.g. missing .desktop in gtk-launch path)
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                match child.try_wait() {
-                    Ok(Some(status)) if !status.success() => {}
-                    _ => launched = true,
-                }
-            }
-
-            if !launched {
-                std::process::Command::new("gio")
-                    .arg("launch")
-                    .arg(&desktop_path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|err| {
-                        format!(
-                            "Failed to launch {} ({}): {}",
-                            display_name, desktop_id, err
-                        )
-                    })?;
-            }
-
-            Ok(format!("Launched {} ({}).", display_name, desktop_id))
+            app.state::<LaunchedApps>()
+                .open(desktop_id, display_name, desktop_path, exec_basename)
+                .await
         }
+        ValidatedAction::CloseApp {
+            desktop_id, target, ..
+        } => app.state::<LaunchedApps>().close(&desktop_id, target).await,
     }
 }
 
@@ -618,6 +593,32 @@ fn active_lucid_timer_status(status: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmations_are_single_use_and_expire() {
+        let store = PendingActionStore::default();
+        let request = ToolRequest {
+            action: "read_clipboard".into(),
+            target: None,
+            value: None,
+            reason: String::new(),
+        };
+        let add = || {
+            store
+                .try_enqueue(&request, ValidatedAction::ReadClipboard)
+                .unwrap()
+                .id
+        };
+        let id = add();
+        assert!(store.take_valid(&id).is_ok());
+        assert!(store.take_valid(&id).is_err());
+        let id = add();
+        assert!(store.remove(&id).unwrap());
+        assert!(store.take_valid(&id).is_err());
+        let id = add();
+        store.0.lock().unwrap().get_mut(&id).unwrap().expires_at = 0;
+        assert!(store.take_valid(&id).is_err());
+    }
 
     #[test]
     fn lucid_timer_status_distinguishes_idle_from_active_countdown() {

@@ -6,8 +6,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::sleep;
+
+// Shared by the streaming and non-streaming local provider paths.
+pub(super) static MODEL_ACTIVITY: RwLock<()> = RwLock::const_new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalOllamaModel {
@@ -203,6 +206,7 @@ impl OllamaProcessManager {
     }
 
     pub async fn stop(&self) {
+        let _activity = MODEL_ACTIVITY.write().await;
         let child = {
             let mut guard = self.state.lock().await;
             guard.last_healthy_at = None;
@@ -251,6 +255,17 @@ impl OllamaProcessManager {
     }
 
     pub async fn unload_loaded_models(&self) -> Result<Vec<String>, String> {
+        let Ok(_idle) = MODEL_ACTIVITY.try_write() else {
+            return Ok(Vec::new());
+        };
+        // Hold the lifecycle lock until the last request so stop/start cannot
+        // replace the managed server during the unload sequence.
+        let mut state = self.state.lock().await;
+        state.refresh_child_liveness();
+        if state.child.is_none() {
+            return Ok(Vec::new());
+        }
+
         let ps_resp = match self
             .http_client
             .get(OLLAMA_PS_URL)
@@ -497,6 +512,23 @@ fn terminate_child_blocking(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn skips_unload_for_external_server_and_during_inference() {
+        let manager = OllamaProcessManager::default();
+        assert!(manager.unload_loaded_models().await.unwrap().is_empty());
+
+        let _inference = MODEL_ACTIVITY.read().await;
+        let _state = manager.state.lock().await;
+        let unloaded = tokio::time::timeout(
+            Duration::from_secs(1),
+            manager.unload_loaded_models(),
+        )
+        .await
+        .expect("an active inference must skip unload without waiting for lifecycle state")
+        .unwrap();
+        assert!(unloaded.is_empty());
+    }
 
     #[test]
     fn detects_local_ollama_urls() {

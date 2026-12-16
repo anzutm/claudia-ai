@@ -69,11 +69,8 @@ pub async fn toggle_peek_quick_ask(
     app: AppHandle,
     overlay_state: State<'_, OverlayState>,
 ) -> Result<(), String> {
-    if overlay_state.ui_state() == "quick_ask" {
-        let _ = apply_peek_ui_state(&app, "idle", None).await;
-    } else {
-        let _ = apply_peek_ui_state(&app, "quick_ask", None).await;
-    }
-    let _ = app.emit_to(PEEK_WINDOW_LABEL, EVENT_PEEK_TOGGLE_QUICK_ASK, ());
+    let target = if overlay_state.ui_state() == "quick_ask" { "idle" } else { "quick_ask" };
+    let snapshot = apply_peek_ui_state(&app, target, None).await?;
+    let _ = app.emit_to(PEEK_WINDOW_LABEL, EVENT_PEEK_TOGGLE_QUICK_ASK, snapshot);
     Ok(())
 }

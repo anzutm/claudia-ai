@@ -1,4 +1,4 @@
-# Claudia — Manual Feature Testing Checklist (M0–M10)
+# Claudia — Manual Feature Testing Checklist (M0–M11)
 
 Gunakan daftar ini untuk menguji seluruh fitur **Claudia** secara mandiri setelah build atau saat menjalankan mode live development.
 
@@ -77,7 +77,7 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
   - Klik tombol `Model: ...` di pojok kiri bawah sidebar.
   - Pindah ke **OpenAI-Compatible / Ollama** → pastikan daftar model lokal (`ollama`) terbaca dari sistem (tanpa perlu mengetik manual).
   - Simpan → `ollama serve` otomatis menyala (jika belum berjalan) dengan env hemat VRAM (`OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_CONTEXT_LENGTH=4096`).
-- [ ] **Streaming Bubble Ollama:** Kirim chat memakai model Ollama lokal → perhatikan respons lebih cepat (`think: false` / `reasoning_effort: none`) dan bubble tampil progresif.
+- [ ] **Streaming Bubble Ollama:** Kirim chat memakai model Ollama lokal → pastikan bubble tampil progresif. Putuskan stream pada provider uji sebelum penanda akhir, lalu pastikan UI kembali siap untuk pesan berikutnya.
 - [ ] **Pindah Kembali ke Gemini & Auto-Unload:** Switch kembali ke **Gemini** → pastikan proses `ollama serve` yang di-spawn Claudia otomatis berhenti dan VRAM dilepas (cek `nvidia-smi` / `ollama ps`).
 - [ ] **Chibi Stickers:** Ajak ngobrol santai/emosional atau minta semangat → saat Claudia memilih stiker (`cheer`, `smug`, `shy`, `sleepy`, `thinking`, `pat`), kartu stiker SVG chibi tampil rapi di bawah bubble.
 
@@ -113,10 +113,14 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 
 ## 8. Dynamic XDG App Launcher (M6.5)
 
-- [ ] **Aplikasi Desktop Sistem:** Minta `"buka kitty"` atau `"buka vscode"` → kartu konfirmasi menampilkan `"Launch kitty (kitty.desktop)"` / `"Launch Visual Studio Code (code.desktop)"` → klik **Allow** → aplikasi terbuka via `gtk-launch` / `gio`.
+- [ ] **Aplikasi Desktop Sistem:** Minta `"buka kitty"` atau `"buka vscode"` → kartu konfirmasi menampilkan `"Launch kitty (kitty.desktop)"` / `"Launch Visual Studio Code (code.desktop)"` → klik **Allow once** → Claudia mengirim permintaan buka lewat GIO.
 - [ ] **PWA Terpasang:** Minta `"buka youtube"` → kartu konfirmasi menampilkan `"Launch YouTube (chrome-...desktop)"` → klik **Allow** → PWA YouTube terbuka.
-- [ ] **Situs Web Non-App:** Minta `"buka github"` → Claudia memakai `open_url` (`https://github.com`) karena GitHub tidak terpasang sebagai desktop app/PWA.
+- [ ] **Situs Web Non-App:** Minta buka `https://github.com` sebagai tautan → setujui kartu `open_url` → situs terbuka lewat `xdg-open`.
 - [ ] **Blocked Apps Guard:** Uji konfigurasi `blocked_apps` (default: `gparted`, `timeshift`, `passwd`, `pkexec`) — permintaan untuk membuka aplikasi terblokir harus ditolak.
+
+- [ ] **Tutup jendela terverifikasi.** Di sesi Hyprland uji, buka satu jendela native dari Claudia lalu minta menutupnya. Kartu hanya menyediakan izin sekali. Setelah disetujui, status menunjukkan permintaan dikirim. Periksa dialog simpan bila aplikasi memiliki perubahan.
+- [ ] **Sesi yang sudah aktif.** Gunakan profil browser sementara dan minta Claudia membuka lalu menutup aplikasi yang meneruskan permintaan ke sesi lama. Sesi itu tetap terbuka. Jika target ambigu, XWayland, atau X11, tutup manual.
+- [ ] **Konfirmasi dan perintah.** Uji perintah buka/tutup yang terbalik, negasi, izin permanen lama, penolakan, dan klik ganda. Pastikan penutupan hanya dapat berjalan sekali setelah konfirmasi yang sah.
 
 ---
 
@@ -124,7 +128,7 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 
 - [ ] **Gaming Mode Manual Toggle & Soft VRAM Unload:**
   - Saat memakai Ollama lokal, kirim 1 pesan lalu jalankan `ollama ps` di terminal untuk memastikan model termuat di VRAM.
-  - Klik ikon gamepad di header Claudia → badge **`VRAM Free · Gaming Mode`** muncul di sidebar, dan jalankan `ollama ps` lagi → VRAM langsung kosong tanpa menutup aplikasi Claudia.
+  - Aktifkan Gaming Mode saat server yang dimulai Claudia sedang idle. Periksa model yang dilepas lewat `ollama ps`. Ulangi saat inferensi aktif atau server dijalankan di luar Claudia untuk memastikan pelepasan dilewati.
   - `Shift+Click` ikon gamepad → masuk mode `manual_off` (bypass auto-detect sementara). Klik lagi untuk kembali ke `Auto`.
 - [ ] **Auto-Detect Proses Berat & Debounce (10s Masuk / 25s Keluar):**
   - Kembalikan ke mode **Auto**. Jalankan proses yang ada di `heavy_processes` (mis. `blender`, `obs`, `ffmpeg`, `gamescope`, `wine`).
@@ -155,13 +159,20 @@ Jalankan dari root proyek (`/home/anzu/Documents/Coding Project/claudia`):
 ## 12. Smart Memory & Penjadwalan Ollama (M10 / M4.5)
 
 - [ ] Uji migrasi pada salinan database lama. Pastikan chat dan memori tetap ada, dan indeks pencarian mengikuti insert, edit, serta delete.
-- [ ] Simpan fakta inti dan banyak fakta lain. Ajukan pertanyaan bertopik spesifik. Pastikan fakta terkait muncul sebelum fakta terbaru yang tak relevan, maksimal enam item.
+- [ ] Simpan fakta inti dan banyak fakta lain. Ajukan pertanyaan bertopik spesifik. Pastikan hanya fakta dengan kecocokan kata terkuat yang masuk konteks, maksimal enam item. Uji sapaan dan topik tanpa kecocokan untuk memastikan fakta yang tidak terkait tidak ikut masuk.
 - [ ] Ulangi fakta, koreksi preferensi dengan penanda eksplisit seperti “sekarang”, dan tambahkan preferensi yang berbeda. Periksa Memory Inspector untuk deduplikasi, pembaruan pada ID yang sama, dan perlindungan fakta lama jika keputusan ambigu.
-- [ ] Uji `qwen2.5:3b` pada konteks 4096 dengan riwayat panjang, termasuk teks campuran dan lampiran yang didukung model. Periksa bahwa riwayat lama dipangkas lebih dahulu, balasan tetap lengkap, dan pesan terbaru tetap utuh.
+- [ ] Uji `qwen2.5:3b` pada konteks 4096 dengan riwayat panjang, termasuk teks campuran dan lampiran yang didukung model. Periksa bahwa pesan terbaru, kutipan, dan lampiran eksplisit tetap utuh ketika blok opsional dan riwayat lama perlu dikurangi. Uji sapaan dan tindak lanjut pendek untuk memeriksa satu bubble yang berisi teks.
 - [ ] Pertahankan aktivitas chat sampai batas tunggu job latar lewat. Pastikan ekstraksi dan ringkasan Ollama batal saat masih sibuk. Saat idle, pastikan kedua job tidak berjalan bersamaan.
 
 ## 13. UI Responsif & Aksesibilitas (Ambang)
 
 - [ ] Uji lebar jendela 360 px dan 420 px → sidebar terlipat dan bisa dibuka-tutup lewat tombol menu (`☰`) di header serta klik backdrop / tekan `Esc`.
-- [ ] Tekan `Esc` saat modal mana pun terbuka → modal tertutup rapi.
+- [ ] Tekan `Esc` saat modal terbuka. Jika dialog API key terbuka di atas provider, fokus kembali ke provider dan isian provider tetap tersedia.
 - [ ] Uji navigasi `Tab` keyboard → fokus outline terlihat jelas di tombol header, sidebar, input, dan modal.
+
+## 14. Unduh video YouTube (M11)
+
+- [ ] Kirim `unduh https://youtu.be/VIDEO_ID` memakai video publik yang boleh disimpan. Periksa URL, batas MP4 720p, dan tujuan pada kartu. Pilih **Allow once**, lalu pastikan **Downloads** menampilkan progres dan berakhir dengan **Saved**.
+- [ ] Uji **Deny**, klik ganda, tautan selain YouTube, dan playlist saja. Tidak ada file yang dibuat tanpa konfirmasi sah. Untuk URL video yang memuat parameter playlist, hanya satu video yang diproses.
+- [ ] Batalkan satu job uji dan ulangi tautan untuk file yang sudah ada. Pastikan status akhir benar, direktori staging job dibersihkan, dan file yang sudah selesai tetap tersedia.
+- [ ] Sembunyikan Claudia ke tray selama job aktif, buka kembali, lalu cek status. Gunakan **Show in folder** dan cek bahwa file hasil berisi video serta audio.

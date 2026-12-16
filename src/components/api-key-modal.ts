@@ -1,3 +1,4 @@
+import { bindModalDismissal } from "../lib/modal";
 import type { ApiKeyStatus } from "../lib/ipc";
 
 export interface ApiKeyModalActions {
@@ -8,9 +9,7 @@ export interface ApiKeyModalActions {
 
 export interface ApiKeyModalController {
   element: HTMLElement;
-  isOpen: () => boolean;
   open: (status: ApiKeyStatus) => void;
-  close: () => void;
   updateStatus: (status: ApiKeyStatus) => void;
 }
 
@@ -25,14 +24,12 @@ function formatStatusLabel(status: ApiKeyStatus): string {
 }
 
 export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalController {
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop is-hidden";
+  const backdrop = document.createElement("dialog");
+  backdrop.className = "modal-backdrop";
 
   const dialog = document.createElement("section");
   dialog.className = "modal-card";
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Gemini API Key");
+  backdrop.setAttribute("aria-label", "Gemini API Key");
 
   const head = document.createElement("div");
   head.className = "modal-head";
@@ -107,17 +104,13 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
   };
 
   const close = () => {
-    backdrop.classList.add("is-hidden");
+    backdrop.close();
     input.value = "";
     setFeedback(null);
   };
 
   closeIconBtn.addEventListener("click", close);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      close();
-    }
-  });
+  bindModalDismissal(backdrop, close);
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -176,14 +169,12 @@ export function createApiKeyModal(actions: ApiKeyModalActions): ApiKeyModalContr
 
   return {
     element: backdrop,
-    isOpen: () => !backdrop.classList.contains("is-hidden"),
     open(status: ApiKeyStatus) {
       applyStatus(status);
       setFeedback(null);
-      backdrop.classList.remove("is-hidden");
+      if (!backdrop.open) backdrop.showModal();
       input.focus();
     },
-    close,
     updateStatus: applyStatus,
   };
 }

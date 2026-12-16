@@ -723,16 +723,6 @@ pub fn list_all_memories(conn: &Connection) -> Result<Vec<MemoryItem>, String> {
          FROM memories ORDER BY importance DESC, updated_at DESC, id", [])
 }
 
-pub fn get_core_memories(
-    conn: &Connection, min_importance: u8, limit: usize,
-) -> Result<Vec<MemoryItem>, String> {
-    query_memories(conn,
-        "SELECT id, category, content, importance, created_at, updated_at
-         FROM memories WHERE importance >= ?1
-         ORDER BY importance DESC, updated_at DESC, id LIMIT ?2",
-        params![min_importance, limit.min(6) as i64])
-}
-
 pub fn get_memories_by_category(conn: &Connection, category: &str) -> Result<Vec<MemoryItem>, String> {
     query_memories(conn,
         "SELECT id, category, content, importance, created_at, updated_at
@@ -743,7 +733,7 @@ pub fn get_memories_by_category(conn: &Connection, category: &str) -> Result<Vec
 pub(crate) fn memory_keywords(text: &str) -> Vec<String> {
     const STOP: &[&str] = &[
         "yang", "dan", "atau", "ini", "itu", "aku", "saya", "kamu", "dia", "clau", "claudia",
-        "apa", "ada", "dari", "untuk", "dengan", "pada", "tentang", "the", "and", "for",
+        "apa", "ada", "halo", "tolong", "ingat", "masih", "please", "remember", "dari", "untuk", "dengan", "pada", "tentang", "the", "and", "for",
         "with", "what", "about", "this", "that", "you", "are", "was", "have", "how", "can",
     ];
     let mut keywords = Vec::new();
@@ -893,6 +883,38 @@ pub fn delete_memory_by_id(conn: &Connection, id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::db::run_migrations;
+
+    #[test]
+    fn failed_bubble_batch_leaves_no_partial_reply_and_recovers() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let session = create_session(&conn, "Retry").unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_bubble BEFORE INSERT ON messages
+            WHEN NEW.content='fail' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+        let result = insert_assistant_bubbles_batch(
+            &mut conn,
+            &session.id,
+            None,
+            &["partial".into(), "fail".into()],
+            None,
+            None,
+        );
+        assert!(result.is_err());
+        assert!(
+            load_recent_messages(&conn, &session.id, 10)
+                .unwrap()
+                .is_empty()
+        );
+        insert_assistant_bubbles_batch(&mut conn, &session.id, None, &["retry".into()], None, None)
+            .unwrap();
+        assert_eq!(
+            load_recent_messages(&conn, &session.id, 10).unwrap().len(),
+            1
+        );
+    }
 
     #[test]
     fn inserts_assistant_bubbles_in_single_transaction() {

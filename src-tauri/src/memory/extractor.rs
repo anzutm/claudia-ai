@@ -14,7 +14,6 @@ use crate::profile::load_or_create_profile;
 use crate::resource_guard::ResourceGuardState;
 
 const LOCAL_OLLAMA_IDLE: Duration = Duration::from_secs(30);
-const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_IDLE_WAIT: Duration = Duration::from_secs(180);
 
 pub struct MemoryExtractionState {
@@ -68,14 +67,17 @@ impl MemoryExtractionState {
         let idle_ms = minimum_idle.as_millis() as i64;
         let deadline = tokio::time::Instant::now() + wait_limit;
         loop {
-            if self.is_idle_for(idle_ms) {
+            let last = self.last_chat_activity_ms.load(Ordering::Relaxed);
+            let elapsed = now_epoch_ms().saturating_sub(last).max(0);
+            let until_idle = idle_ms.saturating_sub(elapsed).max(0);
+            if until_idle == 0 {
                 return true;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 return false;
             }
-            tokio::time::sleep(IDLE_POLL_INTERVAL.min(remaining)).await;
+            tokio::time::sleep(Duration::from_millis(until_idle as u64).min(remaining)).await;
         }
     }
 
@@ -315,7 +317,20 @@ fn apply_consolidation(
         }
         Consolidation::Update { candidate, content } => {
             let old = &candidates[candidate];
-            if !same_fact(incoming, &content) || !supports_replacement(&old.content, incoming) {
+            let incoming_words = crate::db::queries::memory_keywords(incoming);
+            let shared_words = |fact: &MemoryItem| {
+                crate::db::queries::memory_keywords(&fact.content)
+                    .iter()
+                    .filter(|word| incoming_words.contains(word))
+                    .count()
+            };
+            let equally_plausible = candidates.iter().enumerate().any(|(index, other)| {
+                index != candidate && shared_words(other) >= shared_words(old)
+            });
+            if equally_plausible
+                || !same_fact(incoming, &content)
+                || !supports_replacement(&old.content, incoming)
+            {
                 return Ok(false);
             }
             update_memory_entry(conn, old, incoming, old.importance.max(importance))?;
@@ -468,6 +483,9 @@ pub fn spawn_background_memory_extraction(app: AppHandle, is_local_ollama: bool)
             else {
                 return;
             };
+            if crate::commands::chat::CHAT_TURN.try_lock().is_err() {
+                return;
+            }
             Some(job)
         } else {
             None
@@ -599,6 +617,23 @@ mod tests {
             !apply_consolidation(&conn, "preference", incoming, 4, &candidates, update).unwrap()
         );
         assert_eq!(crate::db::queries::list_all_memories(&conn).unwrap(), [old]);
+    }
+
+    #[test]
+    fn correction_does_not_overwrite_a_similarly_named_project() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::run_migrations(&conn).unwrap();
+        let atlas = insert_memory(&conn, "project", "Proyek Atlas memakai Rust", 4).unwrap();
+        let atlas_web = insert_memory(&conn, "project", "Proyek Atlas Web memakai Rust", 4).unwrap();
+        let incoming = "Sekarang proyek Atlas Web memakai Go";
+        let candidates = overlapping_memories(&conn, "project", incoming).unwrap();
+        let candidate = candidates.iter().position(|item| item.id == atlas.id).unwrap();
+        let update = Consolidation::Update { candidate, content: incoming.into() };
+        assert!(!apply_consolidation(&conn, "project", incoming, 4, &candidates, update).unwrap());
+        let candidate = candidates.iter().position(|item| item.id == atlas_web.id).unwrap();
+        let update = Consolidation::Update { candidate, content: incoming.into() };
+        assert!(apply_consolidation(&conn, "project", incoming, 4, &candidates, update).unwrap());
+        assert!(crate::db::queries::list_all_memories(&conn).unwrap().contains(&atlas));
     }
 
     #[test]

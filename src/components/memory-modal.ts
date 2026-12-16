@@ -1,3 +1,4 @@
+import { bindModalDismissal } from "../lib/modal";
 import type { MemoryItem, SessionSummaryInfo } from "../lib/ipc";
 
 const CATEGORIES = ["preference", "project", "habit", "personal"] as const;
@@ -20,9 +21,7 @@ export interface MemoryModalActions {
 
 export interface MemoryModalController {
   element: HTMLElement;
-  isOpen: () => boolean;
   open: () => void;
-  close: () => void;
 }
 
 function formatUpdatedDate(epochMs: number): string {
@@ -68,14 +67,12 @@ function createImportanceSelect(initialImportance: number): HTMLSelectElement {
 }
 
 export function createMemoryModal(actions: MemoryModalActions): MemoryModalController {
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop is-hidden";
+  const backdrop = document.createElement("dialog");
+  backdrop.className = "modal-backdrop";
 
   const dialog = document.createElement("section");
   dialog.className = "modal-card modal-card-wide modal-card-memory";
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Claudia Long-Term Memory");
+  backdrop.setAttribute("aria-label", "Claudia Long-Term Memory");
 
   const head = document.createElement("div");
   head.className = "modal-head";
@@ -412,16 +409,12 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   const close = () => {
     editingId = null;
-    backdrop.classList.add("is-hidden");
+    backdrop.close();
     setFeedback(null);
   };
 
   closeBtn.addEventListener("click", close);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      close();
-    }
-  });
+  bindModalDismissal(backdrop, close);
   filterInput.addEventListener("input", renderList);
 
   resetSummaryBtn.addEventListener("click", () => {
@@ -510,14 +503,13 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
 
   return {
     element: backdrop,
-    isOpen: () => !backdrop.classList.contains("is-hidden"),
     open() {
       editingId = null;
       filterInput.value = "";
       setFeedback(null);
-      backdrop.classList.remove("is-hidden");
+      if (!backdrop.open) backdrop.showModal();
+      filterInput.focus();
       void Promise.all([refreshList(), refreshSummary()]);
     },
-    close,
   };
 }

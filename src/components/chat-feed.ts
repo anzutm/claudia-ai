@@ -500,10 +500,14 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
               ? alwaysAllow
                 ? "Always Allowed"
                 : "Executed"
-              : result.status === "rejected"
-                ? "Denied"
-                : "Failed";
-          statusText.textContent = `${statusLabel}: ${result.message}`;
+              : result.status === "requested"
+                ? "Requested"
+                : result.status === "rejected"
+                  ? "Denied"
+                  : "Failed";
+          statusText.textContent = result.status === "queued"
+            ? "Queued. See Downloads for progress."
+            : `${statusLabel}: ${result.message}`;
           statusText.classList.add(`is-${result.status}`);
           statusText.classList.remove("is-hidden");
 
@@ -538,7 +542,9 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       const explanation = document.createElement("p");
       explanation.textContent = "Future requests of this type will run without asking again.";
       persistent.append(summary, explanation, alwaysAllowBtn);
-      footer.append(rejectBtn, allowBtn, persistent, statusText);
+      footer.append(rejectBtn, allowBtn);
+      if (action.action !== "close_app" && action.action !== "download_youtube") footer.append(persistent);
+      footer.append(statusText);
       card.append(top, reason, footer);
 
       messagesList.append(card);

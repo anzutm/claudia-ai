@@ -1,8 +1,10 @@
 use super::read_turn::{append_output, FailedSummary, ReadTurn, ReadTurns};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::actions::validator::{validate_tool_request, PomodoroCommand, ValidatedAction};
+use crate::actions::validator::{
+    PomodoroCommand, ValidatedAction, app_intent, validate_chat_action,
+};
 use crate::actions::{
     build_live_card_hint, execute_validated_action, ActionExecutionResult, PendingActionPayload,
     PendingActionStore,
@@ -35,19 +37,44 @@ use crate::secrets::resolve_openai_api_key;
 
 // Keep room for the provider's 1024-token reply and ChatML framing. Byte
 // estimates only prune optional history; the current message and attachments stay intact.
+const QWEN_INPUT_BUDGET: usize = 2944;
+
+fn estimated_tokens(text: &str) -> usize {
+    text.len().div_ceil(3)
+}
+fn message_cost(message: &LlmMessage) -> usize {
+    12 + estimated_tokens(&message.content)
+        + message.extra_context.as_deref().map_or(0, estimated_tokens)
+        + message.reply_to_snippet.as_deref().map_or(0, estimated_tokens)
+}
+
+fn pick_qwen_context(
+    system_prompt: &str,
+    current: &LlmMessage,
+    attachment: Option<&str>,
+    optional_sections: &[&str],
+) -> String {
+    let mut remaining = QWEN_INPUT_BUDGET.saturating_sub(
+        estimated_tokens(system_prompt) + message_cost(current)
+            + attachment.map_or(0, estimated_tokens),
+    );
+    let mut parts = Vec::new();
+    for section in optional_sections.iter().copied().filter(|section| !section.is_empty()) {
+        let cost = estimated_tokens(section) + 2;
+        if cost <= remaining {
+            remaining -= cost;
+            parts.push(section);
+        }
+    }
+    parts.extend(attachment);
+    parts.join("\n\n")
+}
+
 fn trim_qwen_history(system_prompt: &str, messages: &mut Vec<LlmMessage>) {
-    fn estimate(text: &str) -> usize {
-        text.len().div_ceil(3)
-    }
-    fn message_cost(message: &LlmMessage) -> usize {
-        12 + estimate(&message.content)
-            + message.extra_context.as_deref().map_or(0, estimate)
-            + message.reply_to_snippet.as_deref().map_or(0, estimate)
-    }
     let Some((current, history)) = messages.split_last() else {
         return;
     };
-    let mut remaining = 2944usize.saturating_sub(estimate(system_prompt) + message_cost(current));
+    let mut remaining = QWEN_INPUT_BUDGET.saturating_sub(estimated_tokens(system_prompt) + message_cost(current));
     let keep = history.iter().rev().take_while(|message| {
         let cost = message_cost(message);
         if cost > remaining {
@@ -59,6 +86,11 @@ fn trim_qwen_history(system_prompt: &str, messages: &mut Vec<LlmMessage>) {
     let drop_count = history.len() - keep;
     messages.drain(..drop_count);
 }
+
+// Main and Peek share one history. Never interleave two unfinished turns or
+// reset the session between a user message and its assistant response.
+pub(crate) static CHAT_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const BUSY: &str = "Another chat request is in progress. Please try again when it finishes.";
 
 pub const EVENT_STREAM_BUBBLE: &str = "claudia://stream-bubble";
 pub const EVENT_TOOL_STATUS: &str = "claudia://tool-status";
@@ -152,6 +184,52 @@ pub fn load_chat_history(
     })
 }
 
+fn prepare_download_turn(
+    text: &str,
+    reply_to_id: Option<&str>,
+    from_peek: bool,
+    request: crate::actions::download::DownloadRequest,
+    db: &DbState,
+    actions: &PendingActionStore,
+    app: &AppHandle,
+) -> Result<SendMessagePayload, String> {
+    let conn = db.0.lock().map_err(|_| "Chat history is unavailable.")?;
+    let tx = conn.unchecked_transaction().map_err(|_| "Could not save the chat turn.")?;
+    let session = get_active_session(&tx)?;
+    let user_message = insert_message(
+        &tx, &session.id, "user", None, text, None, None, reply_to_id, false, None,
+    )?;
+    let reply = insert_message(
+        &tx, &session.id, "assistant", Some("claudia"),
+        "Review the download details before allowing it.",
+        Some("neutral"), None, None, false, None,
+    )?;
+    tx.commit().map_err(|_| "Could not save the chat turn.")?;
+    drop(conn);
+    let local_request = crate::llm::ToolRequest {
+        action: "download_youtube".into(),
+        target: None,
+        value: None,
+        reason: "Only download videos you have permission to save.".into(),
+    };
+    let pending = actions.try_enqueue(&local_request, ValidatedAction::DownloadYoutube(request))
+        .ok_or("Download confirmation is unavailable.")?;
+    let payload = SendMessagePayload {
+        session_id: session.id,
+        user_message,
+        assistant_messages: vec![reply],
+        emotion: "neutral".into(),
+        failed_summary: None,
+        pending_action: Some(pending),
+        auto_executed_action: None,
+        ambient_preview: None,
+    };
+    if from_peek {
+        let _ = app.emit_to("main", EVENT_CHAT_SYNCED, payload.clone());
+    }
+    Ok(payload)
+}
+
 #[tauri::command]
 pub async fn send_message(
     content: String,
@@ -170,6 +248,7 @@ pub async fn send_message(
     context_cache: State<'_, AmbientContextCache>,
     app: AppHandle,
 ) -> Result<SendMessagePayload, String> {
+    let _turn = CHAT_TURN.try_lock().map_err(|_| BUSY)?;
     let trimmed = content.trim();
     let clean_clipboard = clipboard_text
         .as_deref()
@@ -184,14 +263,14 @@ pub async fn send_message(
     extraction_state.mark_chat_activity();
 
     let cfg = config_state.snapshot()?;
+    if let Some(request) = crate::actions::download::parse_request(trimmed, &cfg.actions) {
+        return prepare_download_turn(
+            trimmed, reply_to_id.as_deref(), source.as_deref() == Some("peek"),
+            request?, &db, &action_store, &app,
+        );
+    }
     let is_local_ollama = cfg.llm.provider.trim() == "openai_compat"
         && is_local_ollama_url(&cfg.openai_compat.base_url);
-    if is_local_ollama {
-        ollama_manager
-            .ensure_running(&cfg.openai_compat.base_url)
-            .await?;
-    }
-
     let llm_config = cfg.llm.clone();
     let effective_history_limit = if is_local_ollama {
         llm_config.max_history_messages.min(12)
@@ -205,17 +284,25 @@ pub async fn send_message(
     };
     let context_cfg = cfg.context.clone();
     let memory_cfg = cfg.memory.clone();
-    let (ambient_block, ambient_preview, live_line) =
-        if context_allowed(context_cfg.enabled, include_ambient_context) {
-            let (snapshot, live) = tokio::join!(
-                context_cache.get_or_collect(&context_cfg, false),
-                read_live_media_and_timer_line(context_cfg.include_mpris),
-            );
-            let block = format_context_for_prompt(&snapshot);
-            (block, Some(summarize_snapshot(true, snapshot)), live)
-        } else {
-            (None, None, None)
-        };
+    let prepare_context = async {
+        if !context_allowed(context_cfg.enabled, include_ambient_context) {
+            return Ok((None, None, None));
+        }
+        let (snapshot, live) = tokio::join!(
+            context_cache.get_or_collect(&context_cfg, false),
+            read_live_media_and_timer_line(context_cfg.include_mpris),
+        );
+        let block = format_context_for_prompt(&snapshot);
+        Ok((block, Some(summarize_snapshot(true, snapshot)), live))
+    };
+    let ensure_provider = async {
+        if is_local_ollama {
+            ollama_manager.ensure_running(&cfg.openai_compat.base_url).await?;
+        }
+        Ok::<_, String>(())
+    };
+    let ((), (ambient_block, ambient_preview, live_line)) =
+        tokio::try_join!(ensure_provider, prepare_context)?;
 
     let stored_content = if trimmed.is_empty() {
         "[Lampiran]".to_string()
@@ -232,6 +319,9 @@ pub async fn send_message(
             .map_err(|_| "Database lock poisoned".to_string())?;
 
         let session = get_active_session(&conn)?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|_| "Could not start chat history update.")?;
         let saved_user = insert_message(
             &conn,
             &session.id,
@@ -280,44 +370,55 @@ pub async fn send_message(
             None
         };
 
+        tx.commit().map_err(|_| "Could not save your message.")?;
         (session.id, saved_user, mapped, memories, summary)
     };
 
-    let assemble = |live: Option<&str>, ambient: Option<&str>| {
-        let mut parts = vec![build_dynamic_turn_context(
-            &injected_memories,
-            session_summary.as_deref(),
-            live,
-        )];
-        if let Some(block) = ambient {
-            parts.push(block.to_owned());
-        }
-        if let Some(clip) = &clean_clipboard {
-            parts.push(format!("[Clipboard Terlampir]\n{}", clip));
-        }
-        parts.join("\n\n")
-    };
-    if let Some(last_msg) = llm_messages.last_mut() {
+    let profile = load_or_create_profile();
+    let system_prompt = build_claudia_system_prompt(&profile);
+    let compact_qwen = is_local_ollama
+        && cfg.openai_compat.model.trim().eq_ignore_ascii_case("qwen2.5:3b");
+    let attachment = clean_clipboard.as_ref().map(|clip| format!("[Clipboard Terlampir]\n{clip}"));
+
+    let mut fallback_context = None;
+    if let Some(current) = llm_messages.last_mut() {
         if trimmed.is_empty() {
-            last_msg.content = "Coba lihat lampiran ini.".to_string();
+            current.content = "Coba lihat lampiran ini.".to_string();
         }
 
-        last_msg.extra_context = Some(assemble(live_line.as_deref(), ambient_block.as_deref()));
+        let assemble = |live: Option<&str>, ambient: Option<&str>| {
+            if compact_qwen {
+                let time_and_live = build_dynamic_turn_context(&[], None, live);
+                let memory = crate::memory::format_memories_for_prompt(&injected_memories);
+                let summary = session_summary.as_deref().map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(|text| format!("[Ringkasan Percakapan Sebelumnya]\n{text}"));
+                pick_qwen_context(&system_prompt, current, attachment.as_deref(), &[
+                    memory.as_deref().unwrap_or_default(),
+                    time_and_live.as_str(),
+                    summary.as_deref().unwrap_or_default(),
+                    ambient.unwrap_or_default(),
+                ])
+            } else {
+                let dynamic = build_dynamic_turn_context(&injected_memories, session_summary.as_deref(), live);
+                [Some(dynamic.as_str()), ambient, attachment.as_deref()].into_iter()
+                    .flatten().collect::<Vec<_>>().join("\n\n")
+            }
+        };
 
+        if live_line.is_some() || ambient_block.is_some() {
+            fallback_context = Some(assemble(None, None));
+        }
+        current.extra_context = Some(assemble(live_line.as_deref(), ambient_block.as_deref()));
         if let Some(img) = image {
-            last_msg.image = Some(LlmImageAttachment {
+            current.image = Some(LlmImageAttachment {
                 mime_type: img.mime_type,
                 data_base64: img.data_base64,
             });
         }
     }
 
-    let profile = load_or_create_profile();
-
-    let system_prompt = build_claudia_system_prompt(&profile);
-    if is_local_ollama
-        && cfg.openai_compat.model.trim().eq_ignore_ascii_case("qwen2.5:3b")
-    {
+    if compact_qwen {
         trim_qwen_history(&system_prompt, &mut llm_messages);
     }
 
@@ -336,11 +437,13 @@ pub async fn send_message(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let app_command = app_intent(trimmed);
+    // Do not display a speculative success bubble before validating an app action.
     let mut reply = match run_llm_turn(
         &cfg,
         is_local_ollama,
         &request,
-        clean_stream_id.as_deref(),
+        clean_stream_id.as_deref().filter(|_| app_command.is_none()),
         stream_target,
         &app,
     )
@@ -358,13 +461,29 @@ pub async fn send_message(
     let mut failed_summary = None;
     let mut pending_action = None;
     let mut auto_executed_action = None;
+    let mut approved_write = None;
 
-    if let Some(req) = reply.tool_request.clone() {
-        match validate_tool_request(&req, &cfg.actions) {
+    if matches!(app_command, Some(("launch_app", _))) && reply.tool_request.is_none() {
+        reply.bubbles =
+            vec!["No launch request was received. Please try again with the app name.".into()];
+    } else if matches!(app_command, Some(("close_app", _)))
+        && reply
+            .tool_request
+            .as_ref()
+            .is_none_or(|r| r.action != "close_app")
+    {
+        reply.bubbles = vec![
+            "No verified close request was received. Please close the window manually.".into(),
+        ];
+    } else if let Some(req) = reply.tool_request.clone() {
+        let apps = app.state::<crate::actions::LaunchedApps>();
+        let is_app = matches!(
+            req.action.trim().to_ascii_lowercase().as_str(),
+            "launch_app" | "close_app"
+        );
+        match validate_chat_action(&req, trimmed, &cfg.actions, &apps).await {
             Ok(validated) => {
                 if is_read_synthesis_tool(&validated) {
-                    let fallback_context = (live_line.is_some() || ambient_block.is_some())
-                        .then(|| assemble(None, None));
                     let mut turn = ReadTurn::new(&session_id, request, &cfg, fallback_context);
                     turn.request.messages.push(LlmMessage {
                         role: MessageRole::Assistant,
@@ -421,46 +540,31 @@ pub async fn send_message(
                         synthesized.tool_request = None;
                         reply = synthesized;
                     } else {
-                        pending_action = action_store.try_enqueue(&req, &cfg.actions);
+                        pending_action = action_store.try_enqueue(&req, validated);
                         if let Some(action) = &mut pending_action {
                             action.sends_to_provider = true;
                             turns.save(action.id.clone(), turn);
                         }
                     }
                 } else if cfg.actions.is_always_allowed(validated.action_type()) {
-                    let _ = app.emit_to(
-                        stream_target,
-                        EVENT_TOOL_STATUS,
-                        ToolStatusEvent {
-                            stream_id: clean_stream_id.clone(),
-                            label: tool_status_label(&validated).to_string(),
-                        },
-                    );
-                    let hint = build_live_card_hint(&validated);
-                    let result = match execute_validated_action(validated, &app).await {
-                        Ok(message) => ActionExecutionResult {
-                            action_id: "auto".to_string(),
-                            status: "executed".to_string(),
-                            message,
-                            live_card_hint: hint,
-                        },
-                        Err(message) => ActionExecutionResult {
-                            action_id: "auto".to_string(),
-                            status: "failed".to_string(),
-                            message,
-                            live_card_hint: None,
-                        },
-                    };
-                    auto_executed_action = Some(result);
+                    if is_app {
+                        reply.bubbles = vec![format!("Request: {}", validated.summary_target())];
+                    }
+                    approved_write = Some(validated);
                 } else {
-                    pending_action = action_store.try_enqueue(&req, &cfg.actions);
+                    if is_app {
+                        reply.bubbles =
+                            vec![format!("Please confirm: {}", validated.summary_target())];
+                    }
+                    pending_action = action_store.try_enqueue(&req, validated);
                 }
             }
             Err(err) => {
-                eprintln!(
-                    "[claudia][actions] rejected tool_request ({:?}): {}",
-                    req, err
-                );
+                if is_app {
+                    reply.bubbles = vec![err];
+                } else {
+                    eprintln!("[claudia][actions] rejected tool request");
+                }
             }
         }
     }
@@ -472,15 +576,56 @@ pub async fn send_message(
             .0
             .lock()
             .map_err(|_| "Database lock poisoned".to_string())?;
-        insert_assistant_bubbles_batch(
+        match insert_assistant_bubbles_batch(
             &mut conn,
             &session_id,
             Some("claudia"),
             &reply.bubbles,
             Some(&emotion_str),
             sticker_opt.as_deref(),
-        )?
+        ) {
+            Ok(messages) => messages,
+            Err(err) => {
+                if let Some(action) = pending_action {
+                    let _ = action_store.remove(&action.id);
+                    turns.take(&action.id);
+                }
+                delete_message_by_id(&conn, &user_message.id)?;
+                return Err(err);
+            }
+        }
     };
+
+    // An unsuccessful database write must never leave an executed action
+    // behind that would run a second time on retry.
+    if let Some(validated) = approved_write {
+        let _ = app.emit_to(
+            stream_target,
+            EVENT_TOOL_STATUS,
+            ToolStatusEvent {
+                stream_id: clean_stream_id.clone(),
+                label: tool_status_label(&validated).to_string(),
+            },
+        );
+        let hint = build_live_card_hint(&validated);
+        let result = match execute_validated_action(validated, &app).await {
+            Ok(message) => ActionExecutionResult {
+                action_id: "auto".to_string(),
+                status: "executed".to_string(),
+                message,
+                live_card_hint: hint,
+                download_job_id: None,
+            },
+            Err(message) => ActionExecutionResult {
+                action_id: "auto".to_string(),
+                status: "failed".to_string(),
+                message,
+                live_card_hint: None,
+                download_job_id: None,
+            },
+        };
+        auto_executed_action = Some(result);
+    }
 
     if memory_cfg.enabled
         && extraction_state.record_user_message_and_check(memory_cfg.extract_every_n_user_messages)
@@ -520,8 +665,9 @@ fn context_allowed(enabled: bool, requested: Option<bool>) -> bool {
 }
 
 fn can_auto_read(action: &ValidatedAction, cfg: &crate::config::ActionsConfig) -> bool {
-    cfg.is_always_allowed(action.action_type())
-        || (cfg.auto_allow_read_tools && !matches!(action, ValidatedAction::ReadClipboard))
+    is_read_synthesis_tool(action)
+        && (cfg.is_always_allowed(action.action_type())
+            || (cfg.auto_allow_read_tools && !matches!(action, ValidatedAction::ReadClipboard)))
 }
 
 fn is_read_synthesis_tool(action: &ValidatedAction) -> bool {
@@ -593,13 +739,20 @@ pub(super) async fn run_llm_turn(
 }
 
 #[tauri::command]
-pub fn reset_chat_session(db: State<'_, DbState>) -> Result<ChatHistoryPayload, String> {
+pub fn reset_chat_session(
+    db: State<'_, DbState>,
+    turns: State<'_, ReadTurns>,
+    actions: State<'_, PendingActionStore>,
+) -> Result<ChatHistoryPayload, String> {
+    let _turn = CHAT_TURN.try_lock().map_err(|_| BUSY)?;
     let conn = db
         .0
         .lock()
         .map_err(|_| "Database lock poisoned".to_string())?;
 
     let session = create_session(&conn, "Obrolan Baru")?;
+    actions.clear()?;
+    turns.clear();
     let profile = load_or_create_profile();
     Ok(ChatHistoryPayload {
         session_id: session.id,
@@ -649,6 +802,30 @@ pub fn load_chat_history_including(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_chat_is_excluded_until_the_turn_is_released() {
+        let first = CHAT_TURN.try_lock().unwrap();
+        assert!(CHAT_TURN.try_lock().is_err());
+        drop(first);
+        assert!(CHAT_TURN.try_lock().is_ok());
+    }
+
+    #[test]
+    fn qwen_keeps_relevant_context_and_attachment_when_optional_context_is_oversized() {
+        let current = LlmMessage {
+            role: MessageRole::User,
+            content: "Apa stack Atlas?".into(),
+            reply_to_snippet: Some("Proyek Atlas".into()),
+            extra_context: None,
+            image: None,
+        };
+        let large = "x".repeat(10_000);
+        let selected = pick_qwen_context("Static instructions", &current, Some("clipboard"),
+            &["Atlas memakai Rust", &large, "Local time"]);
+        assert_eq!(selected, "Atlas memakai Rust\n\nLocal time\n\nclipboard");
+        assert_eq!(current.reply_to_snippet.as_deref(), Some("Proyek Atlas"));
+    }
 
     #[test]
     fn qwen_history_pruning_preserves_latest_turn_and_recent_history() {

@@ -114,7 +114,8 @@ impl GeminiProvider {
                                             "read_clipboard",
                                             "web_search",
                                             "create_note",
-                                            "launch_app"
+                                            "launch_app",
+                                            "close_app"
                                         ]
                                     },
                                     "target": {

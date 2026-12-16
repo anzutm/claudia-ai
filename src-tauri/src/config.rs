@@ -168,6 +168,7 @@ pub struct ActionsConfig {
     pub blocked_apps: Vec<String>,
     pub always_allowed_actions: Vec<String>,
     pub notes_dir: Option<String>,
+    pub download_dir: Option<String>,
 }
 
 impl Default for ActionsConfig {
@@ -185,6 +186,7 @@ impl Default for ActionsConfig {
             blocked_apps: default_blocked_apps(),
             always_allowed_actions: Vec::new(),
             notes_dir: None,
+            download_dir: None,
         }
     }
 }
@@ -192,6 +194,9 @@ impl Default for ActionsConfig {
 impl ActionsConfig {
     pub fn is_always_allowed(&self, action_type: &str) -> bool {
         let needle = action_type.trim().to_ascii_lowercase();
+        if matches!(needle.as_str(), "close_app" | "download_youtube") {
+            return false;
+        }
         self.always_allowed_actions
             .iter()
             .any(|item| item.trim().eq_ignore_ascii_case(&needle))
@@ -421,7 +426,7 @@ impl ConfigState {
 
     pub fn add_always_allowed_action(&self, action_type: &str) -> Result<(), String> {
         let normalized = action_type.trim().to_ascii_lowercase();
-        if normalized.is_empty() {
+        if normalized.is_empty() || matches!(normalized.as_str(), "close_app" | "download_youtube") {
             return Ok(());
         }
 

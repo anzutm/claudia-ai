@@ -1,3 +1,4 @@
+import { bindModalDismissal } from "../lib/modal";
 import type { SearchMessageHit } from "../lib/ipc";
 
 export interface SearchModalActions {
@@ -7,9 +8,7 @@ export interface SearchModalActions {
 
 export interface SearchModalController {
   element: HTMLElement;
-  isOpen: () => boolean;
   open: () => void;
-  close: () => void;
 }
 
 function formatHitTime(epochMs: number): string {
@@ -54,14 +53,12 @@ function appendHighlightedSnippet(parent: HTMLElement, text: string, query: stri
 }
 
 export function createSearchModal(actions: SearchModalActions): SearchModalController {
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop is-hidden";
+  const backdrop = document.createElement("dialog");
+  backdrop.className = "modal-backdrop";
 
   const dialog = document.createElement("section");
   dialog.className = "modal-card modal-card-wide";
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Search Chat History");
+  backdrop.setAttribute("aria-label", "Search Chat History");
 
   const head = document.createElement("div");
   head.className = "modal-head";
@@ -103,7 +100,7 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
       window.clearTimeout(debounceTimer);
       debounceTimer = null;
     }
-    backdrop.classList.add("is-hidden");
+    backdrop.close();
   };
 
   const renderResults = (hits: SearchMessageHit[], query: string) => {
@@ -194,22 +191,16 @@ export function createSearchModal(actions: SearchModalActions): SearchModalContr
   });
 
   closeBtn.addEventListener("click", close);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      close();
-    }
-  });
+  bindModalDismissal(backdrop, close);
 
   return {
     element: backdrop,
-    isOpen: () => !backdrop.classList.contains("is-hidden"),
     open() {
-      backdrop.classList.remove("is-hidden");
+      if (!backdrop.open) backdrop.showModal();
       requestAnimationFrame(() => {
         searchInput.focus();
         searchInput.select();
       });
     },
-    close,
   };
 }

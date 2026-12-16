@@ -97,6 +97,13 @@ pub enum ValidatedAction {
         desktop_id: String,
         display_name: String,
         desktop_path: PathBuf,
+        exec_basename: String,
+    },
+    DownloadYoutube(super::download::DownloadRequest),
+    CloseApp {
+        desktop_id: String,
+        display_name: String,
+        target: super::launcher::WindowTarget,
     },
 }
 
@@ -113,6 +120,8 @@ impl ValidatedAction {
             Self::WebSearch { .. } => "web_search",
             Self::CreateNote { .. } => "create_note",
             Self::LaunchApp { .. } => "launch_app",
+            Self::CloseApp { .. } => "close_app",
+            Self::DownloadYoutube(_) => "download_youtube",
         }
     }
 
@@ -128,6 +137,8 @@ impl ValidatedAction {
             Self::WebSearch { .. } => "Web Search",
             Self::CreateNote { .. } => "Create Note",
             Self::LaunchApp { .. } => "Launch App",
+            Self::CloseApp { .. } => "Close App",
+            Self::DownloadYoutube(_) => "Download YouTube video",
         }
     }
 
@@ -167,6 +178,7 @@ impl ValidatedAction {
                 (PomodoroCommand::Add, Some(mins)) => format!("{} (+{}m)", command.label(), mins),
                 _ => command.label().to_string(),
             },
+            Self::DownloadYoutube(request) => request.summary(),
             Self::ReadClipboard => "Read latest text from clipboard".to_string(),
             Self::WebSearch { query } => query.clone(),
             Self::CreateNote { filename, .. } => filename.clone(),
@@ -175,6 +187,11 @@ impl ValidatedAction {
                 display_name,
                 ..
             } => format!("Launch {} ({})", display_name, desktop_id),
+            Self::CloseApp {
+                desktop_id,
+                display_name,
+                ..
+            } => format!("Close {} ({})", display_name, desktop_id),
         }
     }
 }
@@ -248,6 +265,85 @@ pub fn sanitize_note_filename(raw: &str) -> Result<String, String> {
     }
 
     Ok(format!("{}.md", stem))
+}
+
+// Use the actual user turn, never the model's reason or quoted context, as authority.
+pub(crate) fn app_intent(text: &str) -> Option<(&'static str, String)> {
+    let text = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    if text.contains(['?', '\n', ';']) {
+        return None;
+    }
+    let mut words = text.split_whitespace().peekable();
+    if matches!(words.peek(), Some(&"claudia" | &"claudia,")) {
+        words.next();
+    }
+    if matches!(words.peek(), Some(&"tolong" | &"please" | &"coba")) {
+        words.next();
+    }
+    let action = match words.next()? {
+        "buka" | "bukakan" | "bukain" | "open" | "launch" => "launch_app",
+        "tutup" | "tutupkan" | "tutupin" | "close" => "close_app",
+        _ => return None,
+    };
+    if matches!(words.peek(), Some(&"aplikasi" | &"app")) {
+        words.next();
+    }
+    let mut target = words.collect::<Vec<_>>();
+    if matches!(target.last(), Some(&"dong" | &"please" | &"ya")) {
+        target.pop();
+    }
+    (!target.is_empty()).then(|| (action, target.join(" ")))
+}
+
+pub async fn validate_chat_action(
+    req: &ToolRequest,
+    text: &str,
+    config: &ActionsConfig,
+    apps: &super::LaunchedApps,
+) -> Result<ValidatedAction, String> {
+    let action = req.action.trim().to_ascii_lowercase();
+    if !matches!(action.as_str(), "launch_app" | "close_app") {
+        return validate_tool_request(req, config);
+    }
+    let Some((intent, name)) = app_intent(text) else {
+        return Err("Please give a direct open or close command with one app name.".into());
+    };
+    if !config.enabled
+        || intent != action
+        || req
+            .target
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|target| target.to_lowercase() != name)
+    {
+        return Err("I couldn't confirm the requested action and app. No action was taken.".into());
+    }
+    if intent == "launch_app" {
+        return validate_tool_request(req, config);
+    }
+    let entry = resolve_desktop_app(&name, config)?;
+    let configured = config
+        .app_aliases
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(&name))
+        .map_or(name.as_str(), |(_, value)| value.trim());
+    if ![
+        entry.name.as_str(),
+        &entry.desktop_id,
+        entry.desktop_id.trim_end_matches(".desktop"),
+        &entry.exec_basename,
+    ]
+    .iter()
+    .any(|candidate| candidate.eq_ignore_ascii_case(configured))
+    {
+        return Err("Please use the exact app name to close a window.".into());
+    }
+    let target = apps.target(&entry.desktop_id, &entry.exec_basename).await?;
+    Ok(ValidatedAction::CloseApp {
+        desktop_id: entry.desktop_id,
+        display_name: entry.name,
+        target,
+    })
 }
 
 pub fn validate_tool_request(
@@ -455,6 +551,7 @@ pub fn validate_tool_request(
                 desktop_id: resolved.desktop_id,
                 display_name: resolved.name,
                 desktop_path: resolved.desktop_path,
+                exec_basename: resolved.exec_basename,
             })
         }
         other => Err(format!("Aksi '{}' tidak dikenal atau tidak diizinkan.", other)),
@@ -464,6 +561,37 @@ pub fn validate_tool_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn app_actions_require_matching_explicit_intent_and_target() {
+        let cfg = ActionsConfig::default();
+        let apps = super::super::LaunchedApps::default();
+        assert_eq!(
+            app_intent("Claudia, tolong buka Chrome!"),
+            Some(("launch_app", "chrome".into()))
+        );
+        assert_eq!(
+            app_intent("close Chrome"),
+            Some(("close_app", "chrome".into()))
+        );
+        for (action, text) in [
+            ("launch_app", "tutup Chrome"),
+            ("close_app", "buka Chrome"),
+            ("close_app", "jangan tutup Chrome"),
+            ("close_app", "tutup Chrome?"),
+            ("close_app", "bagaimana cara tutup Chrome"),
+            ("launch_app", "open Firefox"),
+            ("close_app", "tutup Chrome dan Firefox"),
+        ] {
+            let req = ToolRequest {
+                action: action.into(),
+                target: Some("Chrome".into()),
+                value: None,
+                reason: String::new(),
+            };
+            assert!(validate_chat_action(&req, text, &cfg, &apps).await.is_err());
+        }
+    }
 
     #[test]
     fn validates_launch_app_blocks_paths_and_blocked_apps() {
@@ -488,6 +616,7 @@ mod tests {
             desktop_id: "code.desktop".to_string(),
             display_name: "Visual Studio Code".to_string(),
             desktop_path: PathBuf::from("/usr/share/applications/code.desktop"),
+            exec_basename: "code".to_string(),
         };
         assert_eq!(
             action.summary_target(),

@@ -9,7 +9,7 @@ use tokio::process::Command;
 use tokio::time::sleep;
 
 use crate::config::ConfigState;
-use crate::context::collect_ambient_with_fullscreen;
+use crate::context::collect_proactive_context;
 use crate::db::queries::{
     get_active_session, get_last_message_timestamp, insert_assistant_bubbles_batch,
     load_recent_messages, MessageRecord,
@@ -324,7 +324,8 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                 continue;
             }
 
-            let (snapshot, is_fullscreen) = collect_ambient_with_fullscreen(&context_cfg).await;
+            let (system, has_active_window, is_fullscreen) =
+                collect_proactive_context(&context_cfg, proactive_cfg.pause_on_fullscreen).await;
 
             if proactive_cfg.pause_on_fullscreen && is_fullscreen {
                 continue;
@@ -342,9 +343,9 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                 night_key: compute_night_key(now_local),
                 focus_enabled,
                 is_fullscreen,
-                cpu_temp_c: snapshot.system.as_ref().and_then(|s| s.cpu_temp_c),
-                ram_used_percent: snapshot.system.as_ref().and_then(|s| s.ram_used_percent),
-                has_active_window: snapshot.active_window.is_some(),
+                cpu_temp_c: system.as_ref().and_then(|s| s.cpu_temp_c),
+                ram_used_percent: system.as_ref().and_then(|s| s.ram_used_percent),
+                has_active_window,
                 last_message_ms,
             };
 

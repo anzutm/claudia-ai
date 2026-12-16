@@ -69,23 +69,46 @@ impl ReadTurn {
 
 // Keep attachments and raw tool output out of SQLite. Each ID is consumed once.
 #[derive(Default, Clone)]
-pub struct ReadTurns(Arc<Mutex<HashMap<String, ReadTurn>>>);
+pub struct ReadTurns(Arc<Mutex<HashMap<String, PendingRead>>>);
+
+struct PendingRead {
+    turn: ReadTurn,
+    expiry: tauri::async_runtime::JoinHandle<()>,
+}
 
 impl ReadTurns {
     pub fn save(&self, id: String, turn: ReadTurn) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone(), turn);
-        let turns = self.clone();
-        tauri::async_runtime::spawn(async move {
+        let weak = Arc::downgrade(&self.0);
+        let key = id.clone();
+        let expiry = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(600)).await;
-            turns.take(&id);
+            if let Some(entries) = weak.upgrade() {
+                entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key);
+            }
         });
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = entries.insert(id, PendingRead { turn, expiry }) {
+            previous.expiry.abort();
+        }
     }
 
     pub fn take(&self, id: &str) -> Option<ReadTurn> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id)
+        let pending = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)?;
+        pending.expiry.abort();
+        Some(pending.turn)
+    }
+
+    pub fn clear(&self) {
+        for (_, pending) in self.0.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            pending.expiry.abort();
+        }
     }
 
     pub fn failed(&self, mut turn: ReadTurn, output: String, error: String) -> FailedSummary {
@@ -117,6 +140,7 @@ pub async fn resume_read_turn(
     manager: State<'_, OllamaProcessManager>,
     app: AppHandle,
 ) -> Result<ReadReply, String> {
+    let _turn = super::chat::CHAT_TURN.lock().await;
     let cfg = config.snapshot()?;
     let mut turn = turns
         .take(&id)
@@ -221,6 +245,10 @@ mod tests {
         };
         append_output(&mut request, "web_search", "original results");
         let turn = ReadTurn::new("session", request, &AppConfig::default(), None);
+        let old = ReadTurn::new("old", turn.request.clone(), &AppConfig::default(), None);
+        turns.save("old".into(), old);
+        turns.clear();
+        assert!(turns.take("old").is_none());
         let failure = turns.failed(turn, "original results".into(), "timeout".into());
         let retry = turns.take(&failure.id).expect("stored request");
         assert!(turns.take(&failure.id).is_none());

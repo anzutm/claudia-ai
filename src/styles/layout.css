@@ -889,14 +889,26 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-window);
+  overflow: hidden;
+  padding: var(--dialog-inset);
+  color: var(--text-primary);
   background: var(--overlay);
 }
+
+.modal-backdrop:not([open]) { display: none }
+.modal-backdrop::backdrop { background: transparent }
 
 .modal-card {
   width: 100%;
   max-width: 400px;
-  max-height: calc(100vh - 36px);
+  max-height: 100%;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -908,6 +920,8 @@ textarea:focus-visible {
   box-shadow: 0 22px 54px var(--shadow-strong);
   animation:arrive .16s var(--spring);
   scrollbar-width:thin;
+  overscroll-behavior:contain;
+  scroll-padding-block:12px;
 }
 
 .modal-card::-webkit-scrollbar,
@@ -924,11 +938,12 @@ textarea:focus-visible {
 .search-results-list::-webkit-scrollbar-thumb,
 .summary-card-body::-webkit-scrollbar-thumb,
 .msg-code-block::-webkit-scrollbar-thumb {
-  background: var(--border-input);
+  background: var(--scroll-thumb);
   border-radius: var(--radius-pill);
 }
 
 .modal-head {
+  gap: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1114,6 +1129,15 @@ textarea:focus-visible {
   color: var(--text-primary);
 }
 
+select.modal-select,
+select.memory-select {
+  color-scheme: dark;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline-end: 26px;
+  text-overflow: ellipsis;
+}
+
 select option {
   background-color: var(--bg-solid);
   color: var(--text-primary);
@@ -1176,7 +1200,7 @@ select option {
 /* M6 Memory Inspector, Rolling Summary & Chat Search */
 .modal-card-memory {
   width: min(100%, 520px);
-  max-height: min(760px, calc(100vh - 36px));
+  max-height: 100%;
   gap: 12px;
 }
 .modal-card-memory .modal-head { margin-bottom: 1px }
@@ -1411,6 +1435,17 @@ select option {
 
 }
 
+.modal-card, .memory-list, .summary-card-body, .msg-code-block {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+.modal-card :focus-visible {
+  outline-offset: 1px;
+}
+@media (max-height: 540px) {
+  .modal-backdrop { --dialog-inset: 10px }
+  .modal-card .memory-list, .modal-card .summary-card-body { max-height: none }
+}
+
 /* Sheets and cards must fit at 360 px, even with long model names or paths. */
 .modal-card { border-radius:17px; padding:14px 16px 18px; gap:11px; overflow-wrap:anywhere }
 .modal-card > *, .memory-list > *, .search-results-list > * { flex-shrink:0; min-width:0 }
@@ -1452,7 +1487,7 @@ summary { cursor:pointer }
   .composer-wrapper { min-height:79px; padding:10px 11px 14px }
   .composer { padding-inline:2px }
   .composer-send { margin-inline:2px 4px }
-  .modal-backdrop { padding:12px }
+  .modal-backdrop { --dialog-inset:12px }
   .modal-card { padding:10px 15px 14px; gap:8px }
   .settings.modal-card { gap:1px }
   .modal-helper { font-size:12px }
@@ -1497,3 +1532,23 @@ summary { cursor:pointer }
 @media (min-width:381px) and (max-width:399px) {
   .chat-header-left:has(.focus-timer-badge:not(.is-hidden)) .chat-header-title svg { display:none }
 }
+
+.downloads-panel {
+  flex: none;
+  margin: 0 12px;
+  padding: 5px 10px;
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-card);
+}
+.downloads-panel > summary { padding: 3px 0; color: var(--text-primary) }
+.downloads-list { max-height: 118px; overflow: auto; scrollbar-width: thin }
+.download-row {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between;
+  gap: 4px 8px; padding: 6px 0; border-top: 1px solid var(--border-divider);
+}
+.download-row > div { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere }
+.download-row strong { font-size: 12px; color: var(--text-primary) }
+.download-row p { margin: 0; font-size: 12px }
+.download-row progress { width: min(100%, 160px); height: 5px; accent-color: var(--accent) }

@@ -306,6 +306,9 @@ pub fn spawn_background_rolling_summary_if_needed(
             else {
                 return;
             };
+            if crate::commands::chat::CHAT_TURN.try_lock().is_err() {
+                return;
+            }
             Some(job)
         } else {
             None

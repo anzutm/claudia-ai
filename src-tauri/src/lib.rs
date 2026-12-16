@@ -13,7 +13,7 @@ mod resource_guard;
 mod secrets;
 mod tray;
 
-use actions::PendingActionStore;
+use actions::{LaunchedApps, PendingActionStore};
 use config::{load_or_create_config, ConfigState};
 use context::AmbientContextCache;
 use focus::FocusState;
@@ -27,7 +27,6 @@ use tauri::{Manager, WindowEvent};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let (loaded_config, config_path) = load_or_create_config()
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
@@ -53,6 +52,8 @@ pub fn run() {
             app.manage(db_state);
             app.manage(FocusState::default());
             app.manage(PendingActionStore::default());
+            app.manage(actions::download::Downloads::default());
+            app.manage(LaunchedApps::default());
             app.manage(commands::read_turn::ReadTurns::default());
             app.manage(MemoryExtractionState::default());
             app.manage(SummarizationState::default());
@@ -123,6 +124,9 @@ pub fn run() {
             commands::focus::get_focus_state,
             commands::focus::set_focus_mode,
             commands::actions::confirm_local_action,
+            commands::actions::list_downloads,
+            commands::actions::cancel_download,
+            commands::actions::show_download_folder,
             commands::actions::reject_local_action,
             commands::actions::run_direct_media_control,
             commands::actions::run_direct_timer_control,
@@ -150,6 +154,23 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                let downloads = app_handle.state::<actions::download::Downloads>();
+                if let Some(first) = downloads.shutdown() {
+                    api.prevent_exit();
+                    if first {
+                        let app = app_handle.clone();
+                        let code = code.unwrap_or(0);
+                        tauri::async_runtime::spawn(async move {
+                            let downloads = app.state::<actions::download::Downloads>();
+                            while downloads.has_active() {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                            app.exit(code);
+                        });
+                    }
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 let manager = app_handle.state::<OllamaProcessManager>();
                 manager.stop_blocking();

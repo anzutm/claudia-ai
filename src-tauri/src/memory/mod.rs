@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 use crate::db::queries::{
-    delete_memory_by_id, get_core_memories, get_memories_by_category, insert_memory,
+    delete_memory_by_id, get_memories_by_category, insert_memory,
     list_all_memories, memory_keywords, search_relevant_memories, update_memory,
     update_memory_entry, MemoryItem,
 };
@@ -55,19 +55,30 @@ pub fn select_relevant_memories(
     limit: usize,
 ) -> Result<Vec<MemoryItem>, String> {
     let limit = limit.min(MAX_PROMPT_MEMORIES);
-    let mut selected = get_core_memories(conn, 4, limit.min(2))?;
-    let topic_slots = (limit - selected.len()).min(4);
-    if topic_slots > 0 {
-        let anchors: HashSet<_> = selected.iter().map(|item| item.id.clone()).collect();
-        let mut facts: HashSet<_> = selected.iter().map(memory_key).collect();
-        selected.extend(
-            search_relevant_memories(conn, query, 12)?
-                .into_iter()
-                .filter(|item| !anchors.contains(&item.id) && facts.insert(memory_key(item)))
-                .take(topic_slots),
-        );
+    let query_words = memory_keywords(query);
+    if limit == 0 || query_words.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(selected)
+
+    let mut ranked: Vec<_> = search_relevant_memories(conn, query, 32)?
+        .into_iter()
+        .filter_map(|item| {
+            let words = memory_keywords(&item.content);
+            let shared = query_words.iter().filter(|word| words.contains(word)).count();
+            (shared > 0).then_some((shared, item))
+        })
+        .collect();
+    // Preserve FTS ordering on ties and exclude weaker matches, such as a
+    // shorter project name that shares only part of a more specific name.
+    ranked.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+    let minimum_matches = ranked.first().map_or(1, |(shared, _)| *shared);
+    let mut seen = HashSet::new();
+    Ok(ranked
+        .into_iter()
+        .take_while(|(shared, _)| *shared >= minimum_matches)
+        .filter_map(|(_, item)| seen.insert(normalized(&item.content)).then_some(item))
+        .take(limit)
+        .collect())
 }
 
 pub fn format_memories_for_prompt(memories: &[MemoryItem]) -> Option<String> {
@@ -292,7 +303,7 @@ mod tests {
         run_migrations(&conn).unwrap();
         let topic = insert_memory(&conn, "project", "Claudia uses Rust and SQLite", 3).unwrap();
         let related = insert_memory(&conn, "project", "Claudia tests Rust and SQLite", 2).unwrap();
-        let core = insert_memory(&conn, "personal", "Uses Linux", 5).unwrap();
+        let _core = insert_memory(&conn, "personal", "Uses Linux", 5).unwrap();
         insert_memory(&conn, "habit", "Drinks coffee", 3).unwrap();
         assert_eq!(
             select_relevant_memories(&conn, "Rust SQLite", 99)
@@ -300,8 +311,18 @@ mod tests {
                 .into_iter()
                 .map(|m| m.id)
                 .collect::<Vec<_>>(),
-            [core.id, topic.id, related.id]
+            [topic.id, related.id]
         );
+        insert_memory(&conn, "preference", "CLAUDIA uses RUST and SQLite", 5).unwrap();
+        insert_memory(&conn, "project", "SQLite backup for another app", 5).unwrap();
+        let selected = select_relevant_memories(&conn, "Rust SQLite", 6).unwrap();
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(|item| item.content.to_lowercase().contains("rust")));
+        assert!(select_relevant_memories(&conn, "halo", 6).unwrap().is_empty());
+        assert!(select_relevant_memories(&conn, "Rustic", 6).unwrap().is_empty());
+        insert_memory(&conn, "project", "Atlas memakai Rust", 4).unwrap();
+        let web = insert_memory(&conn, "project", "Atlas Web memakai Go", 3).unwrap();
+        assert_eq!(select_relevant_memories(&conn, "Atlas Web", 6).unwrap(), [web]);
         for n in 0..12 {
             insert_memory(&conn, "project", &format!("Rust project {n}"), 4).unwrap();
         }

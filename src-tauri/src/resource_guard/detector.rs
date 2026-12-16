@@ -26,34 +26,38 @@ fn is_fullscreen_flag(val: &serde_json::Value) -> bool {
     }
 }
 
-pub fn match_heavy_process(proc_names: &[&str], patterns: &[String]) -> Option<String> {
-    for raw_proc in proc_names {
-        let proc_lower = raw_proc.trim().to_ascii_lowercase();
-        if proc_lower.is_empty() {
-            continue;
-        }
-        let proc_no_exe = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
-
-        for pat in patterns {
-            let pat_lower = pat.trim().to_ascii_lowercase();
-            if pat_lower.is_empty() {
-                continue;
-            }
-            let matched = if pat_lower.ends_with('_') || pat_lower.ends_with('-') {
-                proc_lower.starts_with(&pat_lower)
+fn matches_process(raw_proc: &str, patterns: &[String]) -> bool {
+    let name = raw_proc.trim().to_ascii_lowercase();
+    let bare = name.strip_suffix(".exe").unwrap_or(&name);
+    !name.is_empty()
+        && patterns.iter().any(|pattern| {
+            if pattern.ends_with(['_', '-']) {
+                name.starts_with(pattern)
             } else {
-                proc_lower == pat_lower || proc_no_exe == pat_lower
-            };
-
-            if matched {
-                return Some(raw_proc.trim().to_string());
+                name == *pattern || bare == pattern
             }
-        }
-    }
-    None
+        })
+}
+
+fn normalize_patterns(patterns: &[String]) -> Vec<String> {
+    patterns
+        .iter()
+        .map(|pattern| pattern.trim().to_ascii_lowercase())
+        .filter(|pattern| !pattern.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+fn match_heavy_process(proc_names: &[&str], patterns: &[String]) -> Option<String> {
+    let patterns = normalize_patterns(patterns);
+    proc_names
+        .iter()
+        .find(|name| matches_process(name, &patterns))
+        .map(|name| name.trim().to_string())
 }
 
 pub fn scan_heavy_process_in_proc(patterns: &[String]) -> Option<String> {
+    let patterns = normalize_patterns(patterns);
     if patterns.is_empty() {
         return None;
     }
@@ -73,8 +77,8 @@ pub fn scan_heavy_process_in_proc(patterns: &[String]) -> Option<String> {
             continue;
         };
         let trimmed = comm.trim();
-        if let Some(matched) = match_heavy_process(&[trimmed], patterns) {
-            return Some(matched);
+        if matches_process(trimmed, &patterns) {
+            return Some(trimmed.to_string());
         }
     }
 

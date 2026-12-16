@@ -73,6 +73,7 @@ struct OverlayInner {
     suppressed_by_guard: bool,
     last_emotion: String,
     last_anchor: Option<(i32, i32)>,
+    applied_anchor: Option<(i32, i32)>,
 }
 
 impl Default for OverlayInner {
@@ -82,6 +83,7 @@ impl Default for OverlayInner {
             suppressed_by_guard: false,
             last_emotion: "neutral".to_string(),
             last_anchor: None,
+            applied_anchor: None,
         }
     }
 }
@@ -89,6 +91,7 @@ impl Default for OverlayInner {
 pub struct OverlayState {
     inner: RwLock<OverlayInner>,
     lucid_timer_active: AtomicBool,
+    geometry: tokio::sync::Mutex<()>,
 }
 
 impl Default for OverlayState {
@@ -96,6 +99,7 @@ impl Default for OverlayState {
         Self {
             inner: RwLock::new(OverlayInner::default()),
             lucid_timer_active: AtomicBool::new(false),
+            geometry: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -168,13 +172,24 @@ impl OverlayState {
         }
     }
 
-    pub fn last_anchor(&self) -> Option<(i32, i32)> {
-        self.inner.read().ok().and_then(|g| g.last_anchor)
+    fn remember_anchor(&self, observed: Option<(i32, i32)>) -> Option<(i32, i32)> {
+        let mut inner = self.inner.write().ok()?;
+        if let Some(observed) = observed {
+            // Clamping an expanded panel near the left or top edge moves the
+            // visible avatar temporarily. Only a user move resets its anchor.
+            if inner.applied_anchor.is_none_or(|applied|
+                applied.0.abs_diff(observed.0) > 2 || applied.1.abs_diff(observed.1) > 2)
+            {
+                inner.last_anchor = Some(observed);
+            }
+        }
+        inner.last_anchor
     }
 
-    pub fn set_last_anchor(&self, anchor: (i32, i32)) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.last_anchor = Some(anchor);
+    fn record_geometry(&self, preferred: (i32, i32), applied: (i32, i32)) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.last_anchor = Some(preferred);
+            inner.applied_anchor = Some(applied);
         }
     }
 
@@ -254,6 +269,10 @@ pub fn compute_right_bottom_geometry(
     target_h: u32,
     monitor: Option<MonitorRect>,
 ) -> (i32, i32, u32, u32) {
+    let (target_w, target_h) = monitor.map_or((target_w, target_h), |mon| {
+        (target_w.min((mon.width - 2 * PEEK_MARGIN).max(1) as u32),
+         target_h.min((mon.height - 2 * PEEK_MARGIN).max(1) as u32))
+    });
     let w = target_w as i32;
     let h = target_h as i32;
     let mut x = anchor_right - w;
@@ -273,6 +292,8 @@ pub fn compute_right_bottom_geometry(
 
 #[derive(Debug, Deserialize)]
 struct HyprClientGeom {
+    pid: u32,
+    mapped: bool,
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -299,6 +320,8 @@ struct HyprMonitorGeom {
     scale: f64,
     #[serde(default)]
     focused: bool,
+    #[serde(default)]
+    reserved: [i32; 4],
 }
 
 fn default_scale() -> f64 {
@@ -308,16 +331,17 @@ fn default_scale() -> f64 {
 impl HyprMonitorGeom {
     fn logical_rect(&self) -> MonitorRect {
         let scale = if self.scale > 0.1 { self.scale } else { 1.0 };
+        let [left, top, right, bottom] = self.reserved;
         MonitorRect {
-            x: self.x,
-            y: self.y,
-            width: ((self.width as f64) / scale).round() as i32,
-            height: ((self.height as f64) / scale).round() as i32,
+            x: self.x + left,
+            y: self.y + top,
+            width: (((self.width as f64) / scale).round() as i32 - left - right).max(1),
+            height: (((self.height as f64) / scale).round() as i32 - top - bottom).max(1),
         }
     }
 }
 
-async fn run_hyprctl(args: &[&str]) -> Option<String> {
+pub(crate) async fn run_hyprctl(args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("hyprctl");
     cmd.args(args)
         .stdin(Stdio::null())
@@ -381,7 +405,7 @@ async fn probe_hyprland_anchor_and_monitor() -> (Option<(i32, i32)>, Option<Moni
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
 
-    if let Some(peek_client) = clients.into_iter().find(|c| c.title == PEEK_WINDOW_TITLE) {
+    if let Some(peek_client) = clients.into_iter().find(|c| c.mapped && c.pid == std::process::id() && c.title == PEEK_WINDOW_TITLE) {
         if peek_client.size[0] > 0 && peek_client.size[1] > 0 {
             let anchor = (
                 peek_client.at[0] + peek_client.size[0],
@@ -408,18 +432,6 @@ pub fn is_main_window_focused(app: &AppHandle) -> bool {
     visible && focused
 }
 
-pub fn emit_overlay_changed(app: &AppHandle) {
-    if let (Some(cfg_state), Some(overlay_state)) = (
-        app.try_state::<ConfigState>(),
-        app.try_state::<OverlayState>(),
-    ) {
-        if let Ok(cfg) = cfg_state.snapshot() {
-            let snap = overlay_state.snapshot(&cfg.overlay);
-            let _ = app.emit(EVENT_OVERLAY_CHANGED, snap);
-        }
-    }
-}
-
 pub fn emit_emotion_changed(app: &AppHandle, emotion: &str) {
     if let Some(overlay_state) = app.try_state::<OverlayState>() {
         overlay_state.set_last_emotion(emotion);
@@ -432,47 +444,50 @@ pub fn emit_emotion_changed(app: &AppHandle, emotion: &str) {
     );
 }
 
-pub async fn save_current_peek_anchor(app: &AppHandle) {
-    let (live_anchor, _) = probe_hyprland_anchor_and_monitor().await;
-    if let (Some(anchor), Some(overlay_state)) = (live_anchor, app.try_state::<OverlayState>()) {
-        overlay_state.set_last_anchor(anchor);
-    }
-}
-
 pub async fn apply_peek_ui_state(
     app: &AppHandle,
     raw_state: &str,
     height_hint: Option<u32>,
 ) -> Result<OverlayStateSnapshot, String> {
+    update_peek_geometry(app, Some(raw_state), height_hint).await
+}
+
+async fn update_peek_geometry(
+    app: &AppHandle,
+    raw_state: Option<&str>,
+    height_hint: Option<u32>,
+) -> Result<OverlayStateSnapshot, String> {
+    let overlay_state = app
+        .try_state::<OverlayState>()
+        .ok_or_else(|| "Overlay state unavailable".to_string())?;
+    let _geometry = overlay_state.geometry.lock().await;
     let cfg = app
         .try_state::<ConfigState>()
         .ok_or_else(|| "Config state unavailable".to_string())?
         .snapshot()?
         .overlay;
-    let overlay_state = app
-        .try_state::<OverlayState>()
-        .ok_or_else(|| "Overlay state unavailable".to_string())?;
-
-    let clean_state = overlay_state.set_ui_state(raw_state);
+    let clean_state = raw_state.map_or_else(|| overlay_state.ui_state(), |state| {
+        if cfg.enabled && !overlay_state.is_suppressed() {
+            overlay_state.set_ui_state(state)
+        } else {
+            overlay_state.set_ui_state("idle")
+        }
+    });
     let should_show = should_show_peek_window(&cfg, &clean_state, overlay_state.is_suppressed());
 
     if let Some(peek_win) = app.get_webview_window(PEEK_WINDOW_LABEL) {
         let (target_w, target_h) = target_size_for_state(&clean_state, height_hint);
 
         let (live_anchor, monitor_rect) = probe_hyprland_anchor_and_monitor().await;
-        let anchor = if let Some(a) = live_anchor {
-            overlay_state.set_last_anchor(a);
-            Some(a)
-        } else if let Some(saved) = overlay_state.last_anchor() {
-            Some(saved)
-        } else {
-            monitor_rect.map(fallback_monitor_anchor)
-        };
+        let anchor = overlay_state.remember_anchor(live_anchor)
+            .or_else(|| monitor_rect.map(fallback_monitor_anchor));
 
         if !should_show {
             let _ = peek_win.hide();
         } else {
-            if !peek_win.is_visible().unwrap_or(false) {
+            let newly_shown = !peek_win.is_visible().unwrap_or(false);
+            if newly_shown {
+                let _ = peek_win.set_size(LogicalSize::new(f64::from(target_w), f64::from(target_h)));
                 let _ = peek_win.show();
             }
 
@@ -489,16 +504,26 @@ pub async fn apply_peek_ui_state(
                 // floating windows around their center), then move to exact (x, y) so the
                 // right-bottom anchor stays locked to the exact pixel.
                 let lua_script = format!(
-                    "for _, win in ipairs(hl.get_windows() or {{}}) do if win.title == '{}' then hl.dispatch(hl.dsp.window.resize({{ window = win, x = {}, y = {}, relative = false }})); hl.dispatch(hl.dsp.window.move({{ window = win, x = {}, y = {}, relative = false }})); end end",
-                    PEEK_WINDOW_TITLE, w, h, x, y
+                    "for _, win in ipairs(hl.get_windows() or {{}}) do if win.pid == {} and win.title == '{}' then if not win.floating then hl.dispatch(hl.dsp.window.float({{ window = win, action = 'toggle' }})) end; hl.dispatch(hl.dsp.window.resize({{ window = win, x = {}, y = {}, relative = false }})); hl.dispatch(hl.dsp.window.move({{ window = win, x = {}, y = {}, relative = false }})); return end end error('Peek is not mapped')",
+                    std::process::id(), PEEK_WINDOW_TITLE, w, h, x, y
                 );
-                let hyprlua_ok = run_hyprctl(&["eval", &lua_script])
-                    .await
-                    .map(|out| !out.trim_start().starts_with("error:"))
-                    .unwrap_or(false);
+                let attempts = if newly_shown { 6 } else { 1 };
+                let mut hyprlua_ok = false;
+                for attempt in 0..attempts {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_millis(45)).await;
+                    }
+                    if run_hyprctl(&["eval", &lua_script])
+                        .await
+                        .is_some_and(|out| out.trim() == "ok")
+                    {
+                        hyprlua_ok = true;
+                        break;
+                    }
+                }
 
                 if !hyprlua_ok {
-                    let _ = peek_win.set_size(LogicalSize::new(target_w as f64, target_h as f64));
+                    let _ = peek_win.set_size(LogicalSize::new(w as f64, h as f64));
                     let batch = format!(
                         "dispatch resizewindowpixel exact {} {},title:^{}$; dispatch movewindowpixel exact {} {},title:^{}$",
                         w, h, PEEK_WINDOW_TITLE, x, y, PEEK_WINDOW_TITLE
@@ -507,6 +532,7 @@ pub async fn apply_peek_ui_state(
                         let _ = peek_win.set_position(LogicalPosition::new(x as f64, y as f64));
                     }
                 }
+                overlay_state.record_geometry((anchor_right, anchor_bottom), (x + w as i32, y + h as i32));
             } else {
                 let _ = peek_win.set_size(LogicalSize::new(target_w as f64, target_h as f64));
             }
@@ -523,29 +549,7 @@ pub async fn apply_peek_ui_state(
 }
 
 pub async fn sync_peek_visibility(app: &AppHandle) {
-    let Some(cfg_state) = app.try_state::<ConfigState>() else {
-        return;
-    };
-    let Some(overlay_state) = app.try_state::<OverlayState>() else {
-        return;
-    };
-    let Ok(cfg) = cfg_state.snapshot() else {
-        return;
-    };
-
-    let current_ui = overlay_state.ui_state();
-    let should_show =
-        should_show_peek_window(&cfg.overlay, &current_ui, overlay_state.is_suppressed());
-
-    if !should_show {
-        save_current_peek_anchor(app).await;
-        if let Some(peek_win) = app.get_webview_window(PEEK_WINDOW_LABEL) {
-            let _ = peek_win.hide();
-        }
-        emit_overlay_changed(app);
-    } else {
-        let _ = apply_peek_ui_state(app, &current_ui, None).await;
-    }
+    let _ = update_peek_geometry(app, None, None).await;
 }
 
 pub async fn dispatch_peek_bubble(app: &AppHandle, event: PeekBubbleEvent, allow_when_main_focused: bool) {
@@ -570,13 +574,26 @@ pub async fn dispatch_peek_bubble(app: &AppHandle, event: PeekBubbleEvent, allow
     let approx_lines = (event.text.chars().count().max(1) + 39) / 40;
     let chips_extra = if event.chips.is_empty() { 0 } else { 32 };
     let height_hint = (86 + approx_lines as u32 * 20 + chips_extra).clamp(122, 230);
-    let _ = apply_peek_ui_state(app, "bubble", Some(height_hint)).await;
-    let _ = app.emit_to(PEEK_WINDOW_LABEL, EVENT_PEEK_BUBBLE, event);
+    if apply_peek_ui_state(app, "bubble", Some(height_hint)).await.is_ok_and(|snapshot| snapshot.visible) {
+        let _ = app.emit_to(PEEK_WINDOW_LABEL, EVENT_PEEK_BUBBLE, event);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamped_peek_retains_its_preferred_anchor_until_dragged() {
+        let state = OverlayState::default();
+        assert_eq!(state.remember_anchor(Some((100, 100))), Some((100, 100)));
+        state.record_geometry((100, 100), (404, 168));
+        assert_eq!(state.remember_anchor(Some((403, 168))), Some((100, 100)));
+        assert_eq!(state.remember_anchor(Some((460, 210))), Some((460, 210)));
+        let monitor = MonitorRect { x: -300, y: 0, width: 300, height: 180 };
+        assert_eq!(compute_right_bottom_geometry(-16, 164, 388, 230, Some(monitor)),
+                   (-284, 16, 268, 148));
+    }
 
     #[test]
     fn computes_right_bottom_anchored_expansion_and_clamping() {

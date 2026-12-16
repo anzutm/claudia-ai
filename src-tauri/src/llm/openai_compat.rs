@@ -7,7 +7,7 @@ use std::error::Error as StdError;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
-use super::ollama_manager::is_local_ollama_url;
+use super::ollama_manager::{MODEL_ACTIVITY, is_local_ollama_url};
 use super::{
     parse_claudia_reply, shared_llm_client, try_parse_claudia_reply, ClaudiaReply, Emotion,
     LlmError, LlmProvider, LlmRequest, MessageRole,
@@ -46,11 +46,10 @@ impl OpenAiCompatibleProvider {
         })
     }
 
-    fn build_payload(&self, request: &LlmRequest) -> Value {
-        self.build_payload_with_stream(request, false)
-    }
-
-    fn build_payload_with_stream(&self, request: &LlmRequest, stream: bool) -> Value {
+    fn build_payload(&self, request: &LlmRequest, stream: bool, chat_reply: bool) -> Value {
+        let structured_qwen_chat = chat_reply
+            && is_local_ollama_url(&self.base_url)
+            && self.model.trim().eq_ignore_ascii_case("qwen2.5:3b");
         let mut messages = vec![json!({
             "role": "system",
             "content": request.system_prompt
@@ -72,6 +71,17 @@ impl OpenAiCompatibleProvider {
                 if !extra.trim().is_empty() {
                     text = format!("{}\n\n{}", extra.trim(), text);
                 }
+            }
+
+            // Prior assistant replies should model the same format as the next
+            // reply. History stores only the visible text of each bubble.
+            if structured_qwen_chat && matches!(msg.role, MessageRole::Assistant) {
+                text = json!({
+                    "emotion": "neutral",
+                    "bubbles": [text],
+                    "sticker": null,
+                    "tool_request": null
+                }).to_string();
             }
 
             if let Some(image) = &msg.image {
@@ -102,7 +112,42 @@ impl OpenAiCompatibleProvider {
         if is_local_ollama_url(&self.base_url) {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("reasoning_effort".to_string(), json!("none"));
-                obj.insert("response_format".to_string(), json!({ "type": "json_object" }));
+                let format = if structured_qwen_chat {
+                    json!({
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "claudia_reply",
+                            "strict": true,
+                            "schema": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["emotion", "bubbles", "sticker", "tool_request"],
+                                "properties": {
+                                    "emotion": {"enum": ["neutral", "happy", "thinking", "smug", "worried", "annoyed"]},
+                                    "bubbles": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                                    "sticker": {"enum": [null, "none", "cheer", "smug", "shy", "sleepy", "thinking", "pat"]},
+                                    "tool_request": {"anyOf": [
+                                        {"type": "null"},
+                                        {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": ["action"],
+                                            "properties": {
+                                                "action": {"type": "string"},
+                                                "target": {"type": ["string", "null"]},
+                                                "value": {"type": ["string", "number", "boolean", "null"]},
+                                                "reason": {"type": "string"}
+                                            }
+                                        }
+                                    ]}
+                                }
+                            }
+                        }
+                    })
+                } else {
+                    json!({ "type": "json_object" })
+                };
+                obj.insert("response_format".into(), format);
             }
         }
 
@@ -117,6 +162,11 @@ impl OpenAiCompatibleProvider {
     where
         F: FnMut(StreamedBubbleChunk) + Send,
     {
+        let _activity = if is_local_ollama_url(&self.base_url) {
+            Some(MODEL_ACTIVITY.read().await)
+        } else {
+            None
+        };
         let base = self.base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err(LlmError::ProviderError(
@@ -130,7 +180,7 @@ impl OpenAiCompatibleProvider {
         }
 
         let endpoint = format!("{}/chat/completions", base);
-        let payload = self.build_payload_with_stream(request, true);
+        let payload = self.build_payload(request, true, true);
 
         for attempt in 0..=MAX_RETRIES {
             let started = Instant::now();
@@ -230,39 +280,44 @@ impl OpenAiCompatibleProvider {
                                 break;
                             }
 
-                            if let Ok(chunk_json) =
+                            let chunk_json =
                                 serde_json::from_str::<ChatCompletionStreamChunk>(data_part)
+                                    .map_err(|_| {
+                                        LlmError::ProviderError(
+                                            "Invalid stream data. Please try again.".into(),
+                                        )
+                                    })?;
+                            if chunk_json.error.is_some() {
+                                return Err(LlmError::ProviderError(
+                                    "The provider interrupted the reply.".into(),
+                                ));
+                            }
+                            if let Some(choice) =
+                                chunk_json.choices.and_then(|mut c| c.drain(..).next())
                             {
-                                if let Some(choice) =
-                                    chunk_json.choices.and_then(|mut c| c.drain(..).next())
-                                {
-                                    if let Some(reason) = choice.finish_reason {
-                                        if !reason.is_empty() {
-                                            finish_reason = Some(reason);
-                                        }
+                                if let Some(reason) = choice.finish_reason {
+                                    if !reason.is_empty() {
+                                        finish_reason = Some(reason);
                                     }
-                                    if let Some(delta_text) =
-                                        choice.delta.and_then(|d| d.content)
-                                    {
-                                        accumulated.push_str(&delta_text);
-                                        let (emotion_opt, completed_bubbles) =
-                                            extract_completed_bubbles_from_partial_json(&accumulated);
-                                        let emotion_str = emotion_opt
-                                            .as_deref()
-                                            .map(|e| Emotion::from_str_lossy(e).as_str().to_string())
-                                            .unwrap_or_else(|| "neutral".to_string());
-
-                                        while emitted_count < completed_bubbles.len() {
-                                            let bubble_text = completed_bubbles[emitted_count].trim();
-                                            if !bubble_text.is_empty() {
-                                                on_bubble(StreamedBubbleChunk {
-                                                    index: emitted_count,
-                                                    content: bubble_text.to_string(),
-                                                    emotion: emotion_str.clone(),
-                                                });
-                                            }
-                                            emitted_count += 1;
+                                }
+                                if let Some(delta_text) = choice.delta.and_then(|d| d.content) {
+                                    accumulated.push_str(&delta_text);
+                                    let (emotion_opt, completed_bubbles) =
+                                        extract_completed_bubbles_from_partial_json(&accumulated);
+                                    let emotion_str = emotion_opt
+                                        .as_deref()
+                                        .map(|e| Emotion::from_str_lossy(e).as_str().to_string())
+                                        .unwrap_or_else(|| "neutral".to_string());
+                                    while emitted_count < completed_bubbles.len() {
+                                        let bubble_text = completed_bubbles[emitted_count].trim();
+                                        if !bubble_text.is_empty() {
+                                            on_bubble(StreamedBubbleChunk {
+                                                index: emitted_count,
+                                                content: bubble_text.to_string(),
+                                                emotion: emotion_str.clone(),
+                                            });
                                         }
+                                        emitted_count += 1;
                                     }
                                 }
                             }
@@ -273,6 +328,11 @@ impl OpenAiCompatibleProvider {
                         }
                     }
 
+                    if !stream_done && finish_reason.is_none() {
+                        return Err(LlmError::ProviderError(
+                            "The reply was interrupted. Please try again.".into(),
+                        ));
+                    }
                     eprintln!(
                         "[claudia][openai_compat] stream completed in {}ms (emitted={})",
                         started.elapsed().as_millis(),
@@ -317,7 +377,16 @@ impl OpenAiCompatibleProvider {
         Err(LlmError::ServiceUnavailable)
     }
 
-    async fn request_completion(&self, request: &LlmRequest) -> Result<RawCompletionOutput, LlmError> {
+    async fn request_completion(
+        &self,
+        request: &LlmRequest,
+        chat_reply: bool,
+    ) -> Result<RawCompletionOutput, LlmError> {
+        let _activity = if is_local_ollama_url(&self.base_url) {
+            Some(MODEL_ACTIVITY.read().await)
+        } else {
+            None
+        };
         let base = self.base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err(LlmError::ProviderError(
@@ -331,7 +400,7 @@ impl OpenAiCompatibleProvider {
         }
 
         let endpoint = format!("{}/chat/completions", base);
-        let payload = self.build_payload(request);
+        let payload = self.build_payload(request, false, chat_reply);
 
         for attempt in 0..=MAX_RETRIES {
             let started = Instant::now();
@@ -469,6 +538,7 @@ struct ChatCompletionError {
 
 #[derive(Debug, Deserialize)]
 struct ChatCompletionStreamChunk {
+    error: Option<Value>,
     choices: Option<Vec<ChatCompletionStreamChoice>>,
 }
 
@@ -663,12 +733,12 @@ fn map_http_error(status: StatusCode, body: &str) -> LlmError {
 #[async_trait]
 impl LlmProvider for OpenAiCompatibleProvider {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError> {
-        let output = self.request_completion(request).await?;
+        let output = self.request_completion(request, true).await?;
         resolve_completion_reply(&output.text, output.finish_reason.as_deref())
     }
 
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError> {
-        let output = self.request_completion(request).await?;
+        let output = self.request_completion(request, false).await?;
         Ok(output.text)
     }
 }
@@ -692,6 +762,40 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn interrupted_stream_cannot_commit_a_tool_and_next_turn_recovers() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let provider = OpenAiCompatibleProvider::new(url, "test".into(), None).unwrap();
+        let server = std::thread::spawn(move || {
+            let content =
+                json!({"bubbles":["Hi"],"tool_request":{"action":"launch_app","target":"Demo"}});
+            let chunk = json!({"choices":[{"delta":{"content":content.to_string()}}]});
+            for end in ["", "data: broken\n\n", "data: [DONE]\n\n"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                socket.read(&mut buf).unwrap();
+                let body = format!("data: {chunk}\n\n{end}");
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            assert!(
+                provider
+                    .generate_with_stream(&sample_request(), |_| {})
+                    .await
+                    .is_err()
+            );
+        }
+        let reply = provider
+            .generate_with_stream(&sample_request(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(reply.bubbles, ["Hi"]);
+        server.join().unwrap();
+    }
+
     #[test]
     fn includes_reasoning_effort_none_and_max_tokens_for_local_ollama() {
         let provider = OpenAiCompatibleProvider::new(
@@ -700,13 +804,37 @@ mod tests {
             None,
         )
         .expect("provider should build");
-        let payload = provider.build_payload(&sample_request());
+        let payload = provider.build_payload(&sample_request(), false, true);
         assert_eq!(payload.get("reasoning_effort"), Some(&json!("none")));
         assert_eq!(
             payload.get("response_format"),
             Some(&json!({ "type": "json_object" }))
         );
         assert_eq!(payload.get("max_tokens"), Some(&json!(1024)));
+    }
+
+    #[test]
+    fn qwen_chat_requires_bubbles_without_changing_raw_generation() {
+        let provider = OpenAiCompatibleProvider::new(
+            "http://localhost:11434/v1".into(), "qwen2.5:3b".into(), None,
+        ).unwrap();
+        for stream in [false, true] {
+            let payload = provider.build_payload(&sample_request(), stream, true);
+            let schema = &payload["response_format"]["json_schema"]["schema"];
+            assert_eq!(schema["properties"]["bubbles"]["minItems"], 1);
+            assert!(schema["required"].as_array().unwrap().contains(&json!("bubbles")));
+        }
+        let mut request = sample_request();
+        let mut prior = request.messages[0].clone();
+        prior.role = MessageRole::Assistant;
+        prior.content = "Hei!".into();
+        request.messages.insert(0, prior);
+        let chat = provider.build_payload(&request, false, true);
+        let replayed: Value = serde_json::from_str(chat["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(replayed["bubbles"], json!(["Hei!"]));
+        let raw = provider.build_payload(&request, false, false);
+        assert_eq!(raw["messages"][1]["content"], "Hei!");
+        assert_eq!(raw["response_format"], json!({"type": "json_object"}));
     }
 
     #[test]
@@ -717,7 +845,7 @@ mod tests {
             None,
         )
         .expect("provider should build");
-        let payload = provider.build_payload(&sample_request());
+        let payload = provider.build_payload(&sample_request(), false, true);
         assert!(payload.get("reasoning_effort").is_none());
         assert_eq!(payload.get("max_tokens"), Some(&json!(1024)));
     }

@@ -160,46 +160,34 @@ pub async fn run_cmd_with_timeout(
     Some(text)
 }
 
-pub async fn collect_ambient_with_fullscreen(
+pub async fn collect_proactive_context(
     config: &ContextConfig,
-) -> (LinuxContextSnapshot, bool) {
+    pause_on_fullscreen: bool,
+) -> (Option<SystemStatsContext>, bool, bool) {
     if !config.enabled {
-        return (LinuxContextSnapshot::default(), false);
+        return (None, false, false);
     }
-
-    let mpris_fut = async {
-        if config.include_mpris {
-            mpris::read_mpris_context().await
-        } else {
-            None
-        }
-    };
-
-    let window_fut = async {
-        window::read_hyprland_window_bundle(&config.blocked_window_keywords).await
-    };
-
-    let system_fut = async {
-        if config.include_system_stats {
-            system::read_system_stats_context().await
-        } else {
-            None
-        }
-    };
-
-    let (mpris, bundle, system) = tokio::join!(mpris_fut, window_fut, system_fut);
-
-    let snapshot = LinuxContextSnapshot {
-        mpris,
-        active_window: if config.include_active_window {
-            bundle.active_window
-        } else {
-            None
+    let (bundle, system) = tokio::join!(
+        async {
+            if config.include_active_window || pause_on_fullscreen {
+                Some(window::read_hyprland_window_bundle(&config.blocked_window_keywords).await)
+            } else {
+                None
+            }
         },
-        system,
-    };
+        async {
+            if config.include_system_stats {
+                system::read_system_stats_context().await
+            } else {
+                None
+            }
+        },
+    );
 
-    (snapshot, bundle.is_fullscreen)
+    let (has_active_window, is_fullscreen) = bundle.map_or((false, false), |bundle| {
+        (config.include_active_window && bundle.active_window.is_some(), bundle.is_fullscreen)
+    });
+    (system, has_active_window, is_fullscreen)
 }
 
 pub async fn collect_ambient_context(config: &ContextConfig) -> LinuxContextSnapshot {

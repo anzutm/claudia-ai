@@ -152,9 +152,32 @@ export interface LiveCardHint {
 
 export interface ActionExecutionResult {
   action_id: string;
-  status: "executed" | "rejected" | "failed" | string;
+  status: "executed" | "requested" | "rejected" | "failed" | string;
   message: string;
   live_card_hint?: LiveCardHint | null;
+  download_job_id?: string;
+}
+
+export interface DownloadSnapshot {
+  id: string;
+  video_id: string;
+  status: "queued" | "downloading" | "merging" | "saved" | "cancelled" | "failed";
+  revision: number;
+  percent: number | null;
+  message: string;
+  filename: string | null;
+}
+
+export function listDownloads(): Promise<DownloadSnapshot[]> {
+  return invoke("list_downloads");
+}
+
+export function cancelDownload(id: string): Promise<void> {
+  return invoke("cancel_download", { id });
+}
+
+export function showDownloadFolder(id: string): Promise<void> {
+  return invoke("show_download_folder", { id });
 }
 
 export interface DirectControlStatus {

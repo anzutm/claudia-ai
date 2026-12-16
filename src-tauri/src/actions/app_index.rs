@@ -236,19 +236,32 @@ fn entry_is_blocked(entry: &DesktopAppEntry, blocked_apps: &[String]) -> bool {
         || is_blocked_token(&entry.exec_basename, blocked_apps)
 }
 
-fn exact_match<'a>(entries: &'a [DesktopAppEntry], needle_lower: &str) -> Option<&'a DesktopAppEntry> {
-    let needle_stem = needle_lower.strip_suffix(".desktop").unwrap_or(needle_lower);
-    entries.iter().find(|entry| {
-        let id_lower = entry.desktop_id.to_ascii_lowercase();
-        let id_stem = id_lower.strip_suffix(".desktop").unwrap_or(&id_lower);
-        let name_lower = entry.name.to_ascii_lowercase();
-        let exec_lower = entry.exec_basename.to_ascii_lowercase();
-
-        id_lower == needle_lower
-            || id_stem == needle_stem
-            || name_lower == needle_lower
-            || (!exec_lower.is_empty() && exec_lower == needle_lower)
-    })
+fn exact_match<'a>(
+    entries: &'a [DesktopAppEntry],
+    needle: &str,
+) -> Result<Option<&'a DesktopAppEntry>, String> {
+    let stem = needle.strip_suffix(".desktop").unwrap_or(needle);
+    // A desktop ID/name takes precedence over a shared browser executable.
+    let mut named = entries.iter().filter(|entry| {
+        entry.desktop_id.eq_ignore_ascii_case(needle)
+            || entry
+                .desktop_id
+                .trim_end_matches(".desktop")
+                .eq_ignore_ascii_case(stem)
+            || entry.name.eq_ignore_ascii_case(needle)
+    });
+    let mut executables = entries
+        .iter()
+        .filter(|entry| entry.exec_basename.eq_ignore_ascii_case(needle));
+    let candidates = if let Some(first) = named.next() {
+        (Some(first), named.next())
+    } else {
+        (executables.next(), executables.next())
+    };
+    if candidates.1.is_some() {
+        return Err("Multiple apps match. Please specify the desktop ID.".into());
+    }
+    Ok(candidates.0)
 }
 
 fn score_entry(entry: &DesktopAppEntry, query_lower: &str) -> u32 {
@@ -321,7 +334,7 @@ pub fn match_app_in_entries<'a>(
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(&query_lower))
     {
         let alias_lower = target_alias.trim().to_ascii_lowercase();
-        if let Some(entry) = exact_match(entries, &alias_lower) {
+        if let Some(entry) = exact_match(entries, &alias_lower)? {
             if entry_is_blocked(entry, blocked_apps) {
                 return Err(format!("Application '{}' is blocked by configuration.", entry.name));
             }
@@ -330,7 +343,7 @@ pub fn match_app_in_entries<'a>(
     }
 
     // Tier 2: Exact match on desktop_id, stem, Name, or Exec basename
-    if let Some(entry) = exact_match(entries, &query_lower) {
+    if let Some(entry) = exact_match(entries, &query_lower)? {
         if entry_is_blocked(entry, blocked_apps) {
             return Err(format!("Application '{}' is blocked by configuration.", entry.name));
         }
@@ -355,7 +368,7 @@ pub fn match_app_in_entries<'a>(
     if let Some((best_score, best_entry)) = scored.first().copied() {
         let is_ambiguous = scored
             .get(1)
-            .map(|(second_score, _)| *second_score == best_score && best_score < 70)
+            .map(|(second_score, _)| *second_score == best_score)
             .unwrap_or(false);
 
         if is_ambiguous {
@@ -431,6 +444,25 @@ pub fn resolve_desktop_app(raw_query: &str, config: &ActionsConfig) -> Result<De
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn shared_browser_and_pwa_do_not_resolve_by_order() {
+        let entries = ["Work Mail", "Work Docs"].map(|name| {
+            parse_desktop_entry(
+                &format!("{name}.desktop"),
+                PathBuf::new(),
+                &format!("[Desktop Entry]\nType=Application\nName={name}\nExec=chrome --app"),
+            )
+            .unwrap()
+        });
+        for query in ["chrome", "Work"] {
+            assert!(match_app_in_entries(query, &entries, &HashMap::new(), &[]).is_err());
+        }
+        assert_eq!(
+            match_app_in_entries("Work Mail", &entries, &HashMap::new(), &[]).unwrap(),
+            &entries[0]
+        );
+    }
 
     #[test]
     fn parses_desktop_entry_and_extracts_exec_basename() {
