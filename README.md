@@ -1,21 +1,37 @@
-![Claudia — Linux desktop companion for chat, timers and desktop controls](docs/assets/claudia-header.png)
+<div align="center">
 
-<p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
-  <a href="#desktop-tools">Desktop tools</a> &nbsp; · &nbsp;
-  <a href="#youtube-downloads">YouTube downloads</a> &nbsp; · &nbsp;
-  <a href="#development">Development</a>
-</p>
+<img src="public/avatar/claudiapp.png" alt="Claudia" width="100" height="100">
+
+# Claudia
+
+### Linux desktop assistant
+
+Chat from the system tray or floating avatar.<br>
+Open apps, control playback, set timers and download YouTube videos from chat.
+
+![Runs from source · Linux · Tauri v2](docs/assets/claudia-badges.svg)
+
+**[Preview](#preview) · [Features](#features) · [Get started](#get-started) · [YouTube downloads](#youtube-downloads) · [Develop](#develop)**
+
+<sub>Wayland and X11 · Local chat history and memory</sub>
+
+</div>
+
+---
+
+## Preview
 
 [![Claudia showing the current track, system load and a timer request in chat](docs/assets/claudia-preview.png)](docs/assets/claudia-preview.png)
 
-**Claudia** lives in your Linux system tray. Open the chat window for a conversation or use **Quick Ask** from the floating Peek avatar without leaving your work.
+## Features
 
-| Chat | Desktop | Memory |
-| :--- | :--- | :--- |
-| Run Ollama locally or connect to Gemini or an OpenAI-compatible endpoint. | Launch apps, control playback and start a focus timer from chat. | Search past conversations and edit saved facts in Memory Inspector. |
+| Chat and memory | Desktop controls |
+| :--- | :--- |
+| Chat with local Ollama, Gemini or an OpenAI-compatible endpoint. | Launch apps, control playback and start a focus timer from chat. |
+| Use Quick Ask from the floating Peek avatar. | Attach clipboard text or a screenshot when you choose. |
+| Search past conversations and edit saved facts in Memory Inspector. | Download public YouTube videos as MP4. |
 
-## Quick start
+## Get started
 
 Install Node.js, Rust and the [Tauri v2 Linux dependencies](https://v2.tauri.app/start/prerequisites/#linux). Run Claudia from source in development mode.
 
@@ -71,7 +87,7 @@ To change the destination, set `download_dir` under `[actions]` in `config.toml`
 
 </details>
 
-## Development
+## Develop
 
 **Tauri v2** · **Rust** · **Vanilla TypeScript** · **Vite** · **SQLite**
 
