@@ -81,10 +81,55 @@ impl DownloadRequest {
         #[derive(serde::Deserialize)]
         struct Metadata {
             title: String,
+            author_name: Option<String>,
         }
         let metadata: Metadata = serde_json::from_slice(&body).ok()?;
-        clean_title(&metadata.title)
+        display_title(
+            &metadata.title,
+            topic_artist(metadata.author_name.as_deref()),
+        )
     }
+}
+
+fn topic_artist(channel: Option<&str>) -> Option<&str> {
+    channel?.strip_suffix(" - Topic")
+}
+
+fn display_title(raw: &str, artist: Option<&str>) -> Option<String> {
+    let title = clean_title(raw)?;
+    let Some(artist) = artist.and_then(clean_title) else {
+        return Some(title);
+    };
+    if title.eq_ignore_ascii_case(&artist)
+        || [" - ", " – ", " — ", " · "].iter().any(|separator| {
+            title
+                .split_once(separator)
+                .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(&artist))
+        })
+    {
+        return Some(title);
+    }
+    clean_title(&format!("{artist} - {title}"))
+}
+
+fn extracted_title(raw: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        title: String,
+        artist: Option<String>,
+        track: Option<String>,
+        uploader: Option<String>,
+    }
+    let metadata: Metadata = serde_json::from_str(raw).ok()?;
+    let artist = if metadata.track.as_deref() == Some(metadata.title.as_str()) {
+        metadata.artist.as_deref()
+    } else {
+        None
+    };
+    display_title(
+        &metadata.title,
+        artist.or_else(|| topic_artist(metadata.uploader.as_deref())),
+    )
 }
 
 fn clean_title(raw: &str) -> Option<String> {
@@ -748,7 +793,7 @@ async fn download(
         "--print",
         "after_move:CLAUDIA_SAVED:%(filepath)s",
         "--print",
-        "before_dl:CLAUDIA_TITLE:%(title)j",
+        "before_dl:CLAUDIA_TITLE:%(.{title,artist,track,uploader})j",
         "-f",
         "bv[height<=720][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4][vcodec^=avc1]",
         "--merge-output-format",
@@ -794,10 +839,10 @@ async fn download(
                         && path.components().count() == 1
                         && path.file_name() == expected_output.file_name());
             } else if let Some(raw) = line.strip_prefix("CLAUDIA_TITLE:") {
-                if title.is_none() {
-                    title = serde_json::from_str::<String>(raw)
-                        .ok()
-                        .and_then(|raw| clean_title(&raw));
+                if let Some(extracted) = extracted_title(raw)
+                    && title.as_ref() != Some(&extracted)
+                {
+                    title = Some(extracted);
                     update(&progress_app, &progress_id, |job| job.snapshot.title = title.clone());
                 }
             } else if line == "CLAUDIA_MERGE" && !merging {
@@ -962,6 +1007,28 @@ fn valid_video(raw: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_title_uses_artist_in_preview_and_filename() {
+        let title = display_title("options", topic_artist(Some("kuiper - Topic"))).unwrap();
+        assert_eq!(title, "kuiper - options");
+        assert_eq!(
+            titled_filename(&title).as_deref(),
+            Some("kuiper - options.mp4")
+        );
+        assert_eq!(
+            extracted_title(r#"{"title":"options","artist":"kuiper","track":"options","uploader":"kuiper - Topic"}"#).as_deref(),
+            Some(title.as_str())
+        );
+        assert_eq!(
+            extracted_title(r#"{"title":"Artist - Song (Official Video)","artist":"Artist","track":"Song","uploader":"Artist - Topic"}"#).as_deref(),
+            Some("Artist - Song (Official Video)")
+        );
+        assert_eq!(
+            extracted_title(r#"{"title":"How I edit videos","uploader":"Example"}"#).as_deref(),
+            Some("How I edit videos")
+        );
+    }
 
     #[test]
     fn title_replaces_url_and_stays_inside_destination() {
