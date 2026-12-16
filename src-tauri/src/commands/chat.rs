@@ -26,7 +26,7 @@ use crate::llm::persona::{
 };
 use crate::llm::{
     build_active_provider, ClaudiaReply, LlmError, LlmImageAttachment, LlmMessage, LlmProvider,
-    LlmRequest, MessageRole,
+    LlmRequest, MessageRole, ToolRequest,
 };
 use crate::memory::extractor::{spawn_background_memory_extraction, MemoryExtractionState};
 use crate::memory::select_relevant_memories;
@@ -184,11 +184,12 @@ pub fn load_chat_history(
     })
 }
 
-fn prepare_download_turn(
+fn save_local_action_turn(
     text: &str,
     reply_to_id: Option<&str>,
     from_peek: bool,
-    request: crate::actions::download::DownloadRequest,
+    reply_text: &str,
+    action: Option<(ToolRequest, ValidatedAction)>,
     db: &DbState,
     actions: &PendingActionStore,
     app: &AppHandle,
@@ -201,26 +202,24 @@ fn prepare_download_turn(
     )?;
     let reply = insert_message(
         &tx, &session.id, "assistant", Some("claudia"),
-        "Review the download details before allowing it.",
+        reply_text,
         Some("neutral"), None, None, false, None,
     )?;
     tx.commit().map_err(|_| "Could not save the chat turn.")?;
     drop(conn);
-    let local_request = crate::llm::ToolRequest {
-        action: "download_youtube".into(),
-        target: None,
-        value: None,
-        reason: "Only download videos you have permission to save.".into(),
-    };
-    let pending = actions.try_enqueue(&local_request, ValidatedAction::DownloadYoutube(request))
-        .ok_or("Download confirmation is unavailable.")?;
+    let pending_action = action
+        .map(|(request, validated)| {
+            actions.try_enqueue(&request, validated)
+                .ok_or("Action confirmation is unavailable.")
+        })
+        .transpose()?;
     let payload = SendMessagePayload {
         session_id: session.id,
         user_message,
         assistant_messages: vec![reply],
         emotion: "neutral".into(),
         failed_summary: None,
-        pending_action: Some(pending),
+        pending_action,
         auto_executed_action: None,
         ambient_preview: None,
     };
@@ -263,10 +262,40 @@ pub async fn send_message(
     extraction_state.mark_chat_activity();
 
     let cfg = config_state.snapshot()?;
+    let from_peek = source.as_deref() == Some("peek");
     if let Some(request) = crate::actions::download::parse_request(trimmed, &cfg.actions) {
-        return prepare_download_turn(
-            trimmed, reply_to_id.as_deref(), source.as_deref() == Some("peek"),
-            request?, &db, &action_store, &app,
+        let tool = ToolRequest {
+            action: "download_youtube".into(),
+            target: None,
+            value: None,
+            reason: "Only download videos you have permission to save.".into(),
+        };
+        return save_local_action_turn(
+            trimmed, reply_to_id.as_deref(), from_peek,
+            "Review the download details before allowing it.",
+            Some((tool, ValidatedAction::DownloadYoutube(request?))),
+            &db, &action_store, &app,
+        );
+    }
+    let app_command = app_intent(trimmed);
+    if let Some(("close_app", name)) = &app_command {
+        let tool = ToolRequest {
+            action: "close_app".into(),
+            target: Some(name.clone()),
+            value: None,
+            reason: "The window may ask you to save your work.".into(),
+        };
+        let apps = app.state::<crate::actions::LaunchedApps>();
+        let (reply, action) = match validate_chat_action(&tool, trimmed, &cfg.actions, &apps).await {
+            Ok(validated) => (
+                format!("Please confirm: {}", validated.summary_target()),
+                Some((tool, validated)),
+            ),
+            Err(message) => (message, None),
+        };
+        return save_local_action_turn(
+            trimmed, reply_to_id.as_deref(), from_peek, &reply, action,
+            &db, &action_store, &app,
         );
     }
     let is_local_ollama = cfg.llm.provider.trim() == "openai_compat"
@@ -428,7 +457,6 @@ pub async fn send_message(
         temperature: llm_config.temperature,
     };
 
-    let from_peek = source.as_deref() == Some("peek");
     let stream_target = if from_peek { "peek" } else { "main" };
 
     let clean_stream_id = stream_id
@@ -437,7 +465,6 @@ pub async fn send_message(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let app_command = app_intent(trimmed);
     // Do not display a speculative success bubble before validating an app action.
     let mut reply = match run_llm_turn(
         &cfg,
@@ -466,15 +493,6 @@ pub async fn send_message(
     if matches!(app_command, Some(("launch_app", _))) && reply.tool_request.is_none() {
         reply.bubbles =
             vec!["No launch request was received. Please try again with the app name.".into()];
-    } else if matches!(app_command, Some(("close_app", _)))
-        && reply
-            .tool_request
-            .as_ref()
-            .is_none_or(|r| r.action != "close_app")
-    {
-        reply.bubbles = vec![
-            "No verified close request was received. Please close the window manually.".into(),
-        ];
     } else if let Some(req) = reply.tool_request.clone() {
         let apps = app.state::<crate::actions::LaunchedApps>();
         let is_app = matches!(
