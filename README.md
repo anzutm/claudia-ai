@@ -1,40 +1,82 @@
-# Claudia
+![Claudia — Linux desktop companion for chat, timers and desktop controls](docs/assets/claudia-header.png)
 
-Claudia is a Linux desktop companion for chat and local desktop actions. It runs in a compact window, stays available in the system tray, and offers **Quick Ask** through a floating avatar called Peek.
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
+  <a href="#desktop-tools">Desktop tools</a> &nbsp; · &nbsp;
+  <a href="#youtube-downloads">YouTube downloads</a> &nbsp; · &nbsp;
+  <a href="#development">Development</a>
+</p>
 
-![Claudia’s desktop chat window](docs/assets/claudia-preview.png)
+[![Claudia showing the current track, system load and a timer request in chat](docs/assets/claudia-preview.png)](docs/assets/claudia-preview.png)
 
-## What it does
+**Claudia** lives in your Linux system tray. Open the chat window for a conversation or use **Quick Ask** from the floating Peek avatar without leaving your work.
 
-- **Chat.** Use Gemini, Ollama, or an OpenAI-compatible endpoint. Claudia keeps chat history and searchable memory in a local SQLite database. You can review and edit saved facts in Memory Inspector.
-- **Desktop context.** With context enabled, Claudia can read media status, system load, and active-window information on Hyprland. Clipboard and screenshots can be attached separately.
-- **Desktop actions.** Launch installed apps and PWAs, control media, set Lucid timers, or start Focus Mode. Closing an app requires confirmation and works for a single verified native Hyprland window Claudia launched.
-- **YouTube downloads.** Save one public video at a time as MP4 up to 720p. Approve the download in chat, then use the **Downloads** panel to track progress, cancel, or open the destination folder.
+| Chat | Desktop | Memory |
+| :--- | :--- | :--- |
+| Run Ollama locally or connect to Gemini or an OpenAI-compatible endpoint. | Launch apps, control playback and start a focus timer from chat. | Search past conversations and edit saved facts in Memory Inspector. |
 
-## Run locally
+## Quick start
 
-Install Node.js, Rust, and the Linux system dependencies for Tauri v2, including WebKitGTK. From the repository root:
+Install Node.js, Rust and the [Tauri v2 Linux dependencies](https://v2.tauri.app/start/prerequisites/#linux). Run Claudia from source in development mode.
 
 ```bash
+git clone https://github.com/anzutm/claudia-ai.git
+cd claudia-ai
 npm ci
 npm run dev:linux
 ```
 
-Open **Settings → Provider & model** to select an endpoint. Set your Gemini key under **Settings → Gemini API key** if you use Gemini. For local inference, install Ollama and make the model you want available on your machine.
+Open **Settings → Provider & model** and choose a provider.
 
-Claudia targets Wayland and can also run on X11. Hyprland provides active-window context and anchored Peek positioning. Optional tools include `playerctl` for media, `wl-clipboard` for clipboard access, `grim` and `slurp` for screenshots, and Quickshell’s `qs` for Lucid.
+- **Ollama** — Start Ollama and select a model installed on your machine.
+- **Gemini** — Add your key in **Settings → Gemini API key**.
+- **OpenAI-compatible** — Set the endpoint and model. Use `CLAUDIA_OPENAI_API_KEY` if the server requires a key.
 
-## Download a YouTube video
+## Desktop tools
 
-Install `yt-dlp` with EJS support, Deno, and FFmpeg with `ffprobe`. Make them available on Claudia’s `PATH`. [yt-dlp EJS setup](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
+Claudia targets Wayland and also runs on X11. Install only the tools you need.
 
-1. Send `unduh https://youtu.be/VIDEO_ID` in chat.
-2. Check the destination and select **Allow once**.
-3. Follow the job in **Downloads**. Files go to the system Downloads folder under `Claudia` by default.
+| Feature | Requires |
+| :--- | :--- |
+| Active window context and anchored Peek | Hyprland |
+| Media status and playback controls | `playerctl` |
+| Clipboard access with consent | `wl-clipboard` |
+| Screenshot selection | `grim` and `slurp` |
+| Lucid timers and Pomodoro | Quickshell (`qs`) |
 
-Use videos you have permission to save. The current limit is 512 MiB per video. Playlists, live streams, and videos that require sign-in are outside the current scope. To change the destination, set `download_dir` under `[actions]` in `config.toml`. Choose an absolute path on a filesystem that supports hard links.
+> Claudia asks before closing an app. It can only close a single verified native Hyprland window that it launched.
 
-## Local files
+## YouTube downloads
+
+Install [yt-dlp with EJS](https://github.com/yt-dlp/yt-dlp/wiki/EJS), Deno and FFmpeg with `ffprobe`. Make sure all four commands are on your `PATH`.
+
+Send this in chat with the video ID replaced.
+
+```text
+unduh https://youtu.be/VIDEO_ID
+```
+
+Check the destination and select **Allow once**. Open **Downloads** to track progress, cancel the job or show the saved file in its folder.
+
+| Format | Resolution | Size limit | Default folder |
+| :--- | :--- | :--- | :--- |
+| MP4 | Up to 720p | 512 MiB | `Downloads/Claudia` |
+
+<details>
+<summary>Supported videos and custom folders</summary>
+
+Download one public video at a time. Playlists, live streams and videos requiring sign-in are unsupported. Only save videos you have permission to download.
+
+To change the destination, set `download_dir` under `[actions]` in `config.toml`. Use an absolute path on a filesystem that supports hard links.
+
+</details>
+
+## Development
+
+**Tauri v2** · **Rust** · **Vanilla TypeScript** · **Vite** · **SQLite**
+
+<details>
+<summary>Local files and credentials</summary>
 
 | File | Default location |
 | --- | --- |
@@ -46,9 +88,10 @@ Use videos you have permission to save. The current limit is 512 MiB per video. 
 
 You can also set credentials through `CLAUDIA_GEMINI_API_KEY` and `CLAUDIA_OPENAI_API_KEY`.
 
-## Development
+</details>
 
-The app uses Tauri v2, Rust, Vanilla TypeScript, Vite, and SQLite.
+<details>
+<summary>Build and test commands</summary>
 
 ```bash
 npx tsc --noEmit
@@ -57,5 +100,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 git diff --check
 ```
+
+</details>
 
 [Manual test checklist](docs/testing-checklist.md) · [Stabilization notes](docs/polishing-and-stabilization-plan.md) · [YouTube implementation notes](docs/m11-youtube-download-plan.md)
