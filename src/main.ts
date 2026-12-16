@@ -660,7 +660,7 @@ async function bootstrap(): Promise<void> {
   chatColumn.append(
     headerController.element,
     chatFeedController.element,
-    createDownloadPanel(),
+    createDownloadPanel(() => composerController.focus()),
     composerController.element,
   );
 
