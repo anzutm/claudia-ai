@@ -264,6 +264,8 @@ pub async fn send_message(
     let cfg = config_state.snapshot()?;
     let from_peek = source.as_deref() == Some("peek");
     if let Some(request) = crate::actions::download::parse_request(trimmed, &cfg.actions) {
+        let mut request = request?;
+        request.lookup_title().await;
         let tool = ToolRequest {
             action: "download_youtube".into(),
             target: None,
@@ -273,7 +275,7 @@ pub async fn send_message(
         return save_local_action_turn(
             trimmed, reply_to_id.as_deref(), from_peek,
             "Review the download details before allowing it.",
-            Some((tool, ValidatedAction::DownloadYoutube(request?))),
+            Some((tool, ValidatedAction::DownloadYoutube(request))),
             &db, &action_store, &app,
         );
     }

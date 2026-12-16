@@ -29,11 +29,14 @@ const STAGING_LIMIT: u64 = 1536 * MIB;
 const MIN_FREE: u64 = 256 * MIB;
 const JOB_LIMIT: Duration = Duration::from_secs(30 * 60);
 const JOB_HISTORY: usize = 8;
+const TITLE_LIMIT: usize = 200;
+const OEMBED_LIMIT: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadRequest {
     video_id: String,
     destination: PathBuf,
+    title: Option<String>,
 }
 
 impl DownloadRequest {
@@ -44,10 +47,66 @@ impl DownloadRequest {
     pub fn summary(&self) -> String {
         format!(
             "{} · MP4 up to 720p · {}",
-            self.url(),
+            self.title.as_deref().unwrap_or("YouTube video"),
             self.destination.display()
         )
     }
+
+    pub async fn lookup_title(&mut self) {
+        self.title = self.fetch_title().await;
+    }
+
+    async fn fetch_title(&self) -> Option<String> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .ok()?;
+        let mut response = client
+            .get("https://www.youtube.com/oembed")
+            .query(&[("url", self.url().as_str()), ("format", "json")])
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if body.len() + chunk.len() > OEMBED_LIMIT {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        #[derive(serde::Deserialize)]
+        struct Metadata {
+            title: String,
+        }
+        let metadata: Metadata = serde_json::from_slice(&body).ok()?;
+        clean_title(&metadata.title)
+    }
+}
+
+fn clean_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = cleaned[..cleaned.floor_char_boundary(TITLE_LIMIT)].trim_end();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
+fn titled_filename(title: &str) -> Option<String> {
+    let name = title.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
+    let stem = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    (!stem.is_empty()).then(|| format!("{stem}.mp4"))
 }
 
 fn destination(config: &ActionsConfig) -> Result<PathBuf, String> {
@@ -109,6 +168,7 @@ pub fn parse_request(
         Ok(DownloadRequest {
             video_id,
             destination: destination(config)?,
+            title: None,
         })
     })())
 }
@@ -172,6 +232,7 @@ pub struct DownloadSnapshot {
     percent: Option<u8>,
     message: String,
     filename: Option<String>,
+    title: Option<String>,
 }
 
 struct Job {
@@ -258,6 +319,7 @@ impl Downloads {
             percent: None,
             message: "Waiting to start…".into(),
             filename: None,
+            title: request.title.clone(),
         };
         {
             let mut jobs = self
@@ -431,8 +493,10 @@ fn prepare(request: &DownloadRequest, id: &str) -> DownloadResult<(PathBuf, Stag
         return Err("The download folder needs at least 1.75 GiB of free space.".into());
     }
     let filename = format!("{}.mp4", request.video_id);
-    if fs::symlink_metadata(folder.join(&filename)).is_ok() {
-        return Err("A video with this ID already exists in the download folder.".into());
+    if let Some(name) = request.title.as_deref().and_then(titled_filename)
+        && fs::symlink_metadata(folder.join(name)).is_ok()
+    {
+        return Err("A file with this name already exists in the download folder.".into());
     }
     let stage = folder.join(format!(".claudia-download-{id}"));
     fs::DirBuilder::new()
@@ -683,6 +747,8 @@ async fn download(
         "postprocess:CLAUDIA_MERGE",
         "--print",
         "after_move:CLAUDIA_SAVED:%(filepath)s",
+        "--print",
+        "before_dl:CLAUDIA_TITLE:%(title)j",
         "-f",
         "bv[height<=720][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4][vcodec^=avc1]",
         "--merge-output-format",
@@ -714,8 +780,10 @@ async fn download(
     let progress_id = id.to_owned();
     let expected = stage.0.join(&file_name);
     let expected_output = expected.clone();
+    let preview_title = request.title.clone();
     let output_task = tokio::spawn(async move {
         let mut confirmed_path = false;
+        let mut title = preview_title;
         let mut merging = false;
         let mut last_progress = Instant::now() - Duration::from_secs(2);
         read_lines(stdout, |line| {
@@ -725,6 +793,13 @@ async fn download(
                     || (!path.is_absolute()
                         && path.components().count() == 1
                         && path.file_name() == expected_output.file_name());
+            } else if let Some(raw) = line.strip_prefix("CLAUDIA_TITLE:") {
+                if title.is_none() {
+                    title = serde_json::from_str::<String>(raw)
+                        .ok()
+                        .and_then(|raw| clean_title(&raw));
+                    update(&progress_app, &progress_id, |job| job.snapshot.title = title.clone());
+                }
             } else if line == "CLAUDIA_MERGE" && !merging {
                 merging = true;
                 update(&progress_app, &progress_id, |job| {
@@ -743,7 +818,7 @@ async fn download(
             }
         })
         .await?;
-        Ok::<_, std::io::Error>(confirmed_path)
+        Ok::<_, std::io::Error>((confirmed_path, title))
     });
     let error_task = tokio::spawn(async move {
         let mut message = None;
@@ -757,7 +832,7 @@ async fn download(
     });
 
     let success = await_worker(&mut child, &stage.0, &mut cancel, deadline).await;
-    let confirmed = finish_reader(output_task).await.unwrap_or(false);
+    let (confirmed, title) = finish_reader(output_task).await.unwrap_or_default();
     let diagnostic = finish_reader(error_task).await.flatten();
     if !success? || !confirmed {
         return Err(diagnostic
@@ -772,6 +847,10 @@ async fn download(
         return Err("The downloaded file is invalid or exceeds 512 MiB.".into());
     }
     verify_video(&ffprobe, &stage.0, &expected, &mut cancel, deadline).await?;
+    let file_name = title
+        .as_deref()
+        .and_then(titled_filename)
+        .unwrap_or_else(|| format!("YouTube video - {}.mp4", request.video_id));
     {
         let state = app.state::<Downloads>();
         let jobs = state
@@ -810,7 +889,7 @@ async fn finish_reader<T>(mut task: tokio::task::JoinHandle<std::io::Result<T>>)
 fn publish(source: &Path, destination: &Path) -> DownloadResult<()> {
     fs::hard_link(source, destination).map_err(|err| {
         if err.kind() == std::io::ErrorKind::AlreadyExists {
-            "A video with this ID already exists in the download folder.".into()
+            "A file with this name already exists in the download folder.".into()
         } else {
             "Could not save the video without overwriting files. Try a local Linux filesystem."
                 .into()
@@ -883,6 +962,24 @@ fn valid_video(raw: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_replaces_url_and_stays_inside_destination() {
+        let title = clean_title("  ../日本語 | Video 🎬\u{202e}  ").unwrap();
+        let request = DownloadRequest {
+            video_id: "YE7VzlLtp-4".into(),
+            destination: "/tmp/downloads".into(),
+            title: Some(title.clone()),
+        };
+        assert!(!request.summary().contains("https://"));
+        assert!(request.summary().contains(&title));
+        let filename = titled_filename(&title).unwrap();
+        assert_eq!(filename, "-日本語 - Video 🎬.mp4");
+        assert_eq!(Path::new(&filename).components().count(), 1);
+        assert!(titled_filename("...").is_none());
+        let long = clean_title(&"🎬".repeat(300)).unwrap();
+        assert!(titled_filename(&long).unwrap().len() <= 204);
+    }
 
     #[test]
     fn accepts_only_explicit_commands_with_one_canonical_youtube_video() {

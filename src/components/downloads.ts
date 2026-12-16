@@ -59,7 +59,7 @@ export function createDownloadPanel(onEmpty: () => void): HTMLElement {
     const hadFocus = row.contains(document.activeElement);
     const info = document.createElement("div");
     const label = document.createElement("strong");
-    label.textContent = job.filename ?? `YouTube · ${job.video_id}`;
+    label.textContent = job.filename ?? job.title ?? "YouTube video";
     const status = document.createElement("p");
     status.textContent = job.percent === null ? job.message : `${job.message} ${job.percent}%`;
     if (job.percent === null) status.setAttribute("role", "status");

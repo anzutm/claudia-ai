@@ -56,7 +56,7 @@ Send this in chat with the video ID replaced.
 unduh https://youtu.be/VIDEO_ID
 ```
 
-Check the destination and select **Allow once**. Open **Downloads** to track progress, cancel the job or show the saved file in its folder.
+Check the video title and destination, then select **Allow once**. Claudia names the MP4 after the video title when available. Open **Downloads** to track progress, cancel the job or show the saved file in its folder.
 
 | Format | Resolution | Size limit | Default folder |
 | :--- | :--- | :--- | :--- |

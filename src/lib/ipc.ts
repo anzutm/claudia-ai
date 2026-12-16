@@ -166,6 +166,7 @@ export interface DownloadSnapshot {
   percent: number | null;
   message: string;
   filename: string | null;
+  title: string | null;
 }
 
 export function listDownloads(): Promise<DownloadSnapshot[]> {
