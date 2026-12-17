@@ -55,10 +55,10 @@ fn launch(path: &Path) -> Result<Option<(u32, u64)>, String> {
             .ok()
             .flatten()
             .and_then(|p| u32::try_from(p).ok());
-        if let Some(pid) = pid {
-            if let Some(start) = start_time(pid) {
-                launched.borrow_mut().push((pid, start));
-            }
+        if let Some(pid) = pid
+            && let Some(start) = start_time(pid)
+        {
+            launched.borrow_mut().push((pid, start));
         }
     });
     info.launch(&[], Some(&context))
@@ -121,19 +121,20 @@ impl LaunchedApps {
         let process = tauri::async_runtime::spawn_blocking(move || launch(&path))
             .await
             .map_err(|_| "Unable to verify the launch request.")??;
-        if !ambiguous && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-            if let Some((pid, started)) = process {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-                while tokio::time::Instant::now() < deadline {
-                    if start_time(pid) != Some(started) {
-                        break;
-                    }
-                    if let Some(window) = identify(pid, started, &exe).await {
-                        self.entries.lock().map_err(|_| MANUAL)?.insert(id, window);
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+        if !ambiguous
+            && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+            && let Some((pid, started)) = process
+        {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                if start_time(pid) != Some(started) {
+                    break;
                 }
+                if let Some(window) = identify(pid, started, &exe).await {
+                    self.entries.lock().map_err(|_| MANUAL)?.insert(id, window);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
         Ok(format!("Sent a launch request for {name}."))

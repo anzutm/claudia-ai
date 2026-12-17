@@ -82,16 +82,16 @@ fn find_first_temp_input(value: &Value, preferred_keys: &[&str]) -> Option<f64> 
 
     for pref in preferred_keys {
         for (label, inner) in map {
-            if label.to_ascii_lowercase().contains(&pref.to_ascii_lowercase()) {
-                if let Some(sub) = inner.as_object() {
-                    for (field, num) in sub {
-                        if field.ends_with("_input") {
-                            if let Some(temp) = num.as_f64() {
-                                if temp > 0.0 && temp < 150.0 {
-                                    return Some(temp);
-                                }
-                            }
-                        }
+            if label.to_ascii_lowercase().contains(&pref.to_ascii_lowercase())
+                && let Some(sub) = inner.as_object()
+            {
+                for (field, num) in sub {
+                    if field.ends_with("_input")
+                        && let Some(temp) = num.as_f64()
+                        && temp > 0.0
+                        && temp < 150.0
+                    {
+                        return Some(temp);
                     }
                 }
             }
@@ -101,12 +101,13 @@ fn find_first_temp_input(value: &Value, preferred_keys: &[&str]) -> Option<f64> 
     for (_label, inner) in map {
         if let Some(sub) = inner.as_object() {
             for (field, num) in sub {
-                if field.starts_with("temp") && field.ends_with("_input") {
-                    if let Some(temp) = num.as_f64() {
-                        if temp > 0.0 && temp < 150.0 {
-                            return Some(temp);
-                        }
-                    }
+                if field.starts_with("temp")
+                    && field.ends_with("_input")
+                    && let Some(temp) = num.as_f64()
+                    && temp > 0.0
+                    && temp < 150.0
+                {
+                    return Some(temp);
                 }
             }
         }
@@ -298,15 +299,15 @@ pub async fn read_system_stats_context() -> Option<SystemStatsContext> {
         cpu_temp = read_sysfs_thermal_fallback();
     }
 
-    if cpu_temp.is_none() {
-        if let Some(raw_json) = run_cmd_with_timeout("sensors", &["-j"], SENSORS_TIMEOUT).await {
-            let (s_cpu, s_gpu) = parse_sensors_json(&raw_json);
-            if cpu_temp.is_none() {
-                cpu_temp = s_cpu;
-            }
-            if gpu_temp.is_none() {
-                gpu_temp = s_gpu;
-            }
+    if cpu_temp.is_none()
+        && let Some(raw_json) = run_cmd_with_timeout("sensors", &["-j"], SENSORS_TIMEOUT).await
+    {
+        let (s_cpu, s_gpu) = parse_sensors_json(&raw_json);
+        if cpu_temp.is_none() {
+            cpu_temp = s_cpu;
+        }
+        if gpu_temp.is_none() {
+            gpu_temp = s_gpu;
         }
     }
 

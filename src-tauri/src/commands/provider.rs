@@ -99,11 +99,9 @@ pub async fn update_provider_settings(
 
     let updated = config_state.update_and_save(|cfg| {
         cfg.llm.provider = provider.clone();
-        cfg.provider.active = provider.clone();
 
         if !gemini_model.is_empty() {
             cfg.llm.model = gemini_model.clone();
-            cfg.provider.model = gemini_model.clone();
         }
         cfg.openai_compat.base_url = openai_base_url.clone();
         if !openai_model.is_empty() {

@@ -185,15 +185,15 @@ impl OllamaProcessManager {
                 return Ok(());
             }
 
-            if let Some(child) = guard.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    guard.child = None;
-                    guard.last_healthy_at = None;
-                    return Err(format!(
-                        "Proses 'ollama serve' berhenti lebih awal (status: {}). Pastikan tidak ada konflik port 11434 atau masalah konfigurasi Ollama.",
-                        status
-                    ));
-                }
+            if let Some(child) = guard.child.as_mut()
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                guard.child = None;
+                guard.last_healthy_at = None;
+                return Err(format!(
+                    "Proses 'ollama serve' berhenti lebih awal (status: {}). Pastikan tidak ada konflik port 11434 atau masalah konfigurasi Ollama.",
+                    status
+                ));
             }
 
             sleep(Duration::from_millis(STARTUP_POLL_INTERVAL_MS)).await;
@@ -231,24 +231,23 @@ impl OllamaProcessManager {
     }
 
     pub async fn list_local_models(&self) -> Result<Vec<LocalOllamaModel>, String> {
-        if let Ok(resp) = self.http_client.get(OLLAMA_TAGS_URL).send().await {
-            if resp.status().is_success() {
-                if let Ok(parsed) = resp.json::<OllamaTagsResponse>().await {
-                    let mut models: BTreeMap<String, Option<u64>> = BTreeMap::new();
-                    for entry in parsed.models.unwrap_or_default() {
-                        if let Some(name) = entry.name {
-                            let trimmed = name.trim().to_string();
-                            if !trimmed.is_empty() {
-                                models.insert(trimmed, entry.size);
-                            }
-                        }
+        if let Ok(resp) = self.http_client.get(OLLAMA_TAGS_URL).send().await
+            && resp.status().is_success()
+            && let Ok(parsed) = resp.json::<OllamaTagsResponse>().await
+        {
+            let mut models: BTreeMap<String, Option<u64>> = BTreeMap::new();
+            for entry in parsed.models.unwrap_or_default() {
+                if let Some(name) = entry.name {
+                    let trimmed = name.trim().to_string();
+                    if !trimmed.is_empty() {
+                        models.insert(trimmed, entry.size);
                     }
-                    return Ok(models
-                        .into_iter()
-                        .map(|(name, size_bytes)| LocalOllamaModel { name, size_bytes })
-                        .collect());
                 }
             }
+            return Ok(models
+                .into_iter()
+                .map(|(name, size_bytes)| LocalOllamaModel { name, size_bytes })
+                .collect());
         }
 
         Ok(scan_installed_ollama_manifests())
@@ -289,10 +288,10 @@ impl OllamaProcessManager {
                 .or(entry.model)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            if let Some(m) = name {
-                if !model_names.contains(&m) {
-                    model_names.push(m);
-                }
+            if let Some(m) = name
+                && !model_names.contains(&m)
+            {
+                model_names.push(m);
             }
         }
 

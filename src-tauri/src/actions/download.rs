@@ -10,7 +10,7 @@ use std::os::unix::{
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -90,12 +90,7 @@ impl DownloadRequest {
     }
 
     async fn fetch_title(&self) -> Option<String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .timeout(Duration::from_secs(4))
-            .build()
-            .ok()?;
+        let client = oembed_client()?;
         let mut response = client
             .get("https://www.youtube.com/oembed")
             .query(&[("url", self.url().as_str()), ("format", "json")])
@@ -346,6 +341,21 @@ impl Downloads {
         Ok(())
     }
 
+    pub fn dismiss(&self, id: &str) -> Result<(), String> {
+        let mut jobs = self
+            .0
+            .lock()
+            .map_err(|_| "Download state is unavailable.")?;
+        let Some(pos) = jobs.iter().position(|job| job.snapshot.id == id) else {
+            return Ok(());
+        };
+        if jobs[pos].cancel.is_some() {
+            return Err("Cancel the active download before dismissing it.".into());
+        }
+        jobs.remove(pos);
+        Ok(())
+    }
+
     pub fn shutdown(&self) -> Option<bool> {
         let jobs = self.0.lock().ok()?;
         let cancel = jobs.iter().find_map(|job| job.cancel.as_ref())?;
@@ -495,6 +505,20 @@ impl Drop for Staging {
     }
 }
 
+fn oembed_client() -> Option<reqwest::Client> {
+    static OEMBED_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(existing) = OEMBED_CLIENT.get() {
+        return Some(existing.clone());
+    }
+    let built = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .ok()?;
+    Some(OEMBED_CLIENT.get_or_init(|| built).clone())
+}
+
 fn free_bytes(path: &Path) -> Option<u64> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut data = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -503,7 +527,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
         return None;
     }
     let data = unsafe { data.assume_init() };
-    Some((data.f_bavail as u64).saturating_mul(data.f_frsize as u64))
+    Some(data.f_bavail.saturating_mul(data.f_frsize))
 }
 
 fn staging_bytes(path: &Path) -> std::io::Result<u64> {
@@ -1213,5 +1237,51 @@ mod tests {
         assert_eq!(progress_value("99/100"), Some(99));
         assert_eq!(progress_value("200/100"), Some(99));
         assert_eq!(progress_value("100/NA"), None);
+    }
+
+    #[test]
+    fn dismiss_removes_finished_jobs_and_blocks_active_jobs() {
+        let downloads = Downloads::default();
+        let (tx, _rx) = watch::channel(false);
+        {
+            let mut jobs = downloads.0.lock().unwrap();
+            jobs.push_back(Job {
+                snapshot: DownloadSnapshot {
+                    id: "active-1".into(),
+                    video_id: "dQw4w9WgXcQ".into(),
+                    status: DownloadStatus::Downloading,
+                    revision: 1,
+                    percent: Some(50),
+                    message: "Downloading…".into(),
+                    filename: None,
+                    title: None,
+                },
+                destination: None,
+                cancel: Some(tx),
+            });
+            jobs.push_back(Job {
+                snapshot: DownloadSnapshot {
+                    id: "done-1".into(),
+                    video_id: "dQw4w9WgXcQ".into(),
+                    status: DownloadStatus::Saved,
+                    revision: 2,
+                    percent: None,
+                    message: "Video saved.".into(),
+                    filename: Some("demo.mp4".into()),
+                    title: Some("Demo".into()),
+                },
+                destination: None,
+                cancel: None,
+            });
+        }
+
+        assert!(downloads.dismiss("active-1").is_err());
+        downloads.dismiss("done-1").unwrap();
+        // Dismissing a missing or already-dismissed job is idempotent.
+        downloads.dismiss("done-1").unwrap();
+
+        let remaining = downloads.list().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "active-1");
     }
 }

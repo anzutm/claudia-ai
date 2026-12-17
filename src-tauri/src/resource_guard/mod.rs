@@ -188,17 +188,16 @@ pub async fn apply_guard_transition_effects(
     mut snapshot: ResourceGuardSnapshot,
     entered: bool,
 ) -> ResourceGuardSnapshot {
-    if entered && cfg.unload_ollama_vram {
-        if let Some(ollama_mgr) = app.try_state::<OllamaProcessManager>() {
-            if let Ok(unloaded_models) = ollama_mgr.unload_loaded_models().await {
-                if !unloaded_models.is_empty() {
-                    if let Some(guard_state) = app.try_state::<ResourceGuardState>() {
-                        snapshot = guard_state.mark_vram_unloaded(true);
-                    } else {
-                        snapshot.vram_unloaded = true;
-                    }
-                }
-            }
+    if entered
+        && cfg.unload_ollama_vram
+        && let Some(ollama_mgr) = app.try_state::<OllamaProcessManager>()
+        && let Ok(unloaded_models) = ollama_mgr.unload_loaded_models().await
+        && !unloaded_models.is_empty()
+    {
+        if let Some(guard_state) = app.try_state::<ResourceGuardState>() {
+            snapshot = guard_state.mark_vram_unloaded(true);
+        } else {
+            snapshot.vram_unloaded = true;
         }
     }
 
@@ -213,29 +212,28 @@ pub async fn apply_guard_transition_effects(
                 .try_state::<ResourceGuardState>()
                 .and_then(|s| s.take_last_completed_session_ms())
                 .unwrap_or(0);
-            if let Some(cfg_state) = app.try_state::<ConfigState>() {
-                if let Ok(full_cfg) = cfg_state.snapshot() {
-                    if should_emit_gaming_exit_greeting(
-                        duration_ms,
-                        &full_cfg.overlay,
-                        is_main_window_focused(app),
-                    ) {
-                        dispatch_peek_bubble(
-                            app,
-                            PeekBubbleEvent {
-                                session_id: String::new(),
-                                text: "Seru mainnya? Aku udah balik standby nih kalau butuh apa-apa."
-                                    .to_string(),
-                                emotion: "happy".to_string(),
-                                trigger_kind: "gaming_exit".to_string(),
-                                auto_hide_secs: full_cfg.overlay.auto_hide_bubble_secs,
-                                chips: Vec::new(),
-                            },
-                            false,
-                        )
-                        .await;
-                    }
-                }
+            if let Some(cfg_state) = app.try_state::<ConfigState>()
+                && let Ok(full_cfg) = cfg_state.snapshot()
+                && should_emit_gaming_exit_greeting(
+                    duration_ms,
+                    &full_cfg.overlay,
+                    is_main_window_focused(app),
+                )
+            {
+                dispatch_peek_bubble(
+                    app,
+                    PeekBubbleEvent {
+                        session_id: String::new(),
+                        text: "Seru mainnya? Aku udah balik standby nih kalau butuh apa-apa."
+                            .to_string(),
+                        emotion: "happy".to_string(),
+                        trigger_kind: "gaming_exit".to_string(),
+                        auto_hide_secs: full_cfg.overlay.auto_hide_bubble_secs,
+                        chips: Vec::new(),
+                    },
+                    false,
+                )
+                .await;
             }
         }
     }

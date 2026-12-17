@@ -130,6 +130,7 @@ pub fn append_output(request: &mut LlmRequest, tool: &str, output: &str) {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn resume_read_turn(
     id: String,
     always_allow: Option<bool>,

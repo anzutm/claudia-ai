@@ -153,12 +153,11 @@ pub fn select_window_from_hyprctl_activewindow(
 }
 
 pub async fn read_hyprland_window_bundle(blocked_keywords: &[String]) -> HyprlandWindowBundle {
-    if let Some(raw_clients) = run_cmd_with_timeout("hyprctl", &["clients", "-j"], HYPRCTL_TIMEOUT).await {
-        if let Some(bundle) = parse_window_bundle_from_hyprctl_clients(&raw_clients, blocked_keywords) {
-            if bundle.active_window.is_some() || bundle.is_fullscreen {
-                return bundle;
-            }
-        }
+    if let Some(raw_clients) = run_cmd_with_timeout("hyprctl", &["clients", "-j"], HYPRCTL_TIMEOUT).await
+        && let Some(bundle) = parse_window_bundle_from_hyprctl_clients(&raw_clients, blocked_keywords)
+        && (bundle.active_window.is_some() || bundle.is_fullscreen)
+    {
+        return bundle;
     }
 
     let Some(raw_active) =

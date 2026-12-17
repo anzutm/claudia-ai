@@ -115,14 +115,13 @@ impl FocusState {
     }
 
     fn expire_if_needed(runtime: &mut FocusRuntime, now_ms: i64) -> bool {
-        if runtime.enabled {
-            if let Some(until) = runtime.until_timestamp {
-                if now_ms >= until {
-                    runtime.enabled = false;
-                    runtime.until_timestamp = None;
-                    return true;
-                }
-            }
+        if runtime.enabled
+            && let Some(until) = runtime.until_timestamp
+            && now_ms >= until
+        {
+            runtime.enabled = false;
+            runtime.until_timestamp = None;
+            return true;
         }
         false
     }

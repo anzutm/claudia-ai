@@ -284,24 +284,24 @@ fn make_search_snippet(content: &str, query: &str, max_chars: usize) -> String {
         .map(|w| w.to_ascii_lowercase())
         .unwrap_or_default();
 
-    if !first_word.is_empty() {
-        if let Some(byte_pos) = lower_norm.find(&first_word) {
-            let char_idx = normalized[..byte_pos].chars().count();
-            let start_char = char_idx.saturating_sub(36);
-            let total_chars = normalized.chars().count();
-            let slice: String = normalized
-                .chars()
-                .skip(start_char)
-                .take(max_chars)
-                .collect();
-            let prefix = if start_char > 0 { "…" } else { "" };
-            let suffix = if start_char + max_chars < total_chars {
-                "…"
-            } else {
-                ""
-            };
-            return format!("{}{}{}", prefix, slice, suffix);
-        }
+    if !first_word.is_empty()
+        && let Some(byte_pos) = lower_norm.find(&first_word)
+    {
+        let char_idx = normalized[..byte_pos].chars().count();
+        let start_char = char_idx.saturating_sub(36);
+        let total_chars = normalized.chars().count();
+        let slice: String = normalized
+            .chars()
+            .skip(start_char)
+            .take(max_chars)
+            .collect();
+        let prefix = if start_char > 0 { "…" } else { "" };
+        let suffix = if start_char + max_chars < total_chars {
+            "…"
+        } else {
+            ""
+        };
+        return format!("{}{}{}", prefix, slice, suffix);
     }
 
     build_snippet(&normalized, max_chars)
@@ -319,34 +319,33 @@ pub fn search_messages_in_session(
     }
     let clamped_limit = limit.clamp(1, 50) as i64;
 
-    if let Some(fts_query) = build_safe_fts5_query(trimmed) {
-        if let Ok(mut stmt) = conn.prepare(
+    if let Some(fts_query) = build_safe_fts5_query(trimmed)
+        && let Ok(mut stmt) = conn.prepare(
             "SELECT m.id, m.session_id, m.role, m.content, m.emotion, m.created_at
              FROM messages_fts f
              JOIN messages m ON m.rowid = f.rowid
              WHERE messages_fts MATCH ?1 AND m.session_id = ?2
              ORDER BY m.created_at DESC, m.rowid DESC
              LIMIT ?3",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![fts_query, session_id, clamped_limit], |row| {
-                let content: String = row.get(3)?;
-                Ok(SearchMessageHit {
-                    id: row.get(0)?,
-                    session_id: row.get(1)?,
-                    role: row.get(2)?,
-                    content_snippet: make_search_snippet(&content, trimmed, 140),
-                    emotion: row.get(4)?,
-                    created_at: row.get(5)?,
-                })
-            }) {
-                let mut hits = Vec::new();
-                for item in rows {
-                    hits.push(item.map_err(|err| format!("Failed to read search hit: {}", err))?);
-                }
-                if !hits.is_empty() {
-                    return Ok(hits);
-                }
-            }
+        )
+        && let Ok(rows) = stmt.query_map(params![fts_query, session_id, clamped_limit], |row| {
+            let content: String = row.get(3)?;
+            Ok(SearchMessageHit {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content_snippet: make_search_snippet(&content, trimmed, 140),
+                emotion: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })
+    {
+        let mut hits = Vec::new();
+        for item in rows {
+            hits.push(item.map_err(|err| format!("Failed to read search hit: {}", err))?);
+        }
+        if !hits.is_empty() {
+            return Ok(hits);
         }
     }
 

@@ -17,7 +17,7 @@ Dokumen ini adalah panduan kerja resmi untuk seluruh pengembangan proyek desktop
 
 ---
 
-## 2. Milestone M0–M10
+## 2. Milestone M0–M11
 
 - **M0 — Foundation.** Overlay, system tray, close-to-tray, dan konfigurasi lokal.
 - **M1 — Chat Engine.** Persona, Gemini, riwayat SQLite, quote reply, dan multi-bubble.
@@ -32,8 +32,9 @@ Dokumen ini adalah panduan kerja resmi untuk seluruh pengembangan proyek desktop
 - **M8 — Floating Peek.** Overlay pendamping, Quick Ask, dan sinkronisasi chat.
 - **M9 — Live Desktop Integration.** Status dan kontrol langsung Lucid serta media dari chat dan Peek.
 - **M10 — Smart Memory.** Ranking berbasis FTS5, konsolidasi fakta, dan batas konteks memori. System prompt persona tetap statis.
+- **M11 — YouTube Downloads & Native Lifecycle.** Pengunduhan MP4 YouTube terverifikasi (`yt-dlp` + `ffprobe` hingga 4K dengan pembatalan & panel Downloads) serta `close_app` tervalidasi pada jendela native Hyprland yang diluncurkan Claudia.
 
-Gunakan [rencana milestone](docs/) untuk scope historis dan [checklist M0–M10](docs/testing-checklist.md) untuk verifikasi saat ini.
+Gunakan [rencana milestone](docs/) untuk scope historis dan [checklist M0–M11](docs/testing-checklist.md) untuk verifikasi saat ini.
 
 ---
 
@@ -68,10 +69,12 @@ Gunakan [rencana milestone](docs/) untuk scope historis dan [checklist M0–M10]
   - Rust wajib bersih dari warning yang tidak beralasan, menghindari `.unwrap()` pada path runtime yang bisa gagal (gunakan `Result` dan error message yang jelas).
 - **Gerbang Verifikasi Wajib:** Setiap perubahan kode harus lulus seluruh pemeriksaan berikut sebelum dianggap selesai:
   1. `npx tsc --noEmit`
-  2. `npm run build`
-  3. `cargo check --manifest-path src-tauri/Cargo.toml`
-  4. `cargo test --manifest-path src-tauri/Cargo.toml`
-  5. `git diff --check`
+  2. `npm test`
+  3. `npm run build`
+  4. `cargo check --manifest-path src-tauri/Cargo.toml`
+  5. `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
+  6. `cargo test --manifest-path src-tauri/Cargo.toml`
+  7. `git diff --check`
 
 ---
 

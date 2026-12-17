@@ -111,20 +111,20 @@ impl AmbientContextCache {
 
         if !force_refresh {
             let guard = self.cached.read().await;
-            if let Some((captured_at, snapshot)) = guard.as_ref() {
-                if captured_at.elapsed() < CONTEXT_CACHE_TTL {
-                    let mut visible = snapshot.clone();
-                    if !config.include_mpris {
-                        visible.mpris = None;
-                    }
-                    if !config.include_active_window {
-                        visible.active_window = None;
-                    }
-                    if !config.include_system_stats {
-                        visible.system = None;
-                    }
-                    return visible;
+            if let Some((captured_at, snapshot)) = guard.as_ref()
+                && captured_at.elapsed() < CONTEXT_CACHE_TTL
+            {
+                let mut visible = snapshot.clone();
+                if !config.include_mpris {
+                    visible.mpris = None;
                 }
+                if !config.include_active_window {
+                    visible.active_window = None;
+                }
+                if !config.include_system_stats {
+                    visible.system = None;
+                }
+                return visible;
             }
         }
 

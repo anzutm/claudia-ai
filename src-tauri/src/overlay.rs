@@ -405,19 +405,20 @@ async fn probe_hyprland_anchor_and_monitor() -> (Option<(i32, i32)>, Option<Moni
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
 
-    if let Some(peek_client) = clients.into_iter().find(|c| c.mapped && c.pid == std::process::id() && c.title == PEEK_WINDOW_TITLE) {
-        if peek_client.size[0] > 0 && peek_client.size[1] > 0 {
-            let anchor = (
-                peek_client.at[0] + peek_client.size[0],
-                peek_client.at[1] + peek_client.size[1],
-            );
-            let mon = monitors
-                .iter()
-                .find(|m| m.id == peek_client.monitor)
-                .map(HyprMonitorGeom::logical_rect)
-                .or(focused_monitor);
-            return (Some(anchor), mon);
-        }
+    if let Some(peek_client) = clients.into_iter().find(|c| c.mapped && c.pid == std::process::id() && c.title == PEEK_WINDOW_TITLE)
+        && peek_client.size[0] > 0
+        && peek_client.size[1] > 0
+    {
+        let anchor = (
+            peek_client.at[0] + peek_client.size[0],
+            peek_client.at[1] + peek_client.size[1],
+        );
+        let mon = monitors
+            .iter()
+            .find(|m| m.id == peek_client.monitor)
+            .map(HyprMonitorGeom::logical_rect)
+            .or(focused_monitor);
+        return (Some(anchor), mon);
     }
 
     (None, focused_monitor)
@@ -571,7 +572,7 @@ pub async fn dispatch_peek_bubble(app: &AppHandle, event: PeekBubbleEvent, allow
     }
 
     overlay_state.set_last_emotion(&event.emotion);
-    let approx_lines = (event.text.chars().count().max(1) + 39) / 40;
+    let approx_lines = event.text.chars().count().max(1).div_ceil(40);
     let chips_extra = if event.chips.is_empty() { 0 } else { 32 };
     let height_hint = (86 + approx_lines as u32 * 20 + chips_extra).clamp(122, 230);
     if apply_peek_ui_state(app, "bubble", Some(height_hint)).await.is_ok_and(|snapshot| snapshot.visible) {

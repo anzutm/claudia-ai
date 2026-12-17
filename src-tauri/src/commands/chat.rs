@@ -190,10 +190,10 @@ fn save_local_action_turn(
     from_peek: bool,
     reply_text: &str,
     action: Option<(ToolRequest, ValidatedAction)>,
-    db: &DbState,
-    actions: &PendingActionStore,
     app: &AppHandle,
 ) -> Result<SendMessagePayload, String> {
+    let db = app.state::<DbState>();
+    let actions = app.state::<PendingActionStore>();
     let conn = db.0.lock().map_err(|_| "Chat history is unavailable.")?;
     let tx = conn.unchecked_transaction().map_err(|_| "Could not save the chat turn.")?;
     let session = get_active_session(&tx)?;
@@ -230,6 +230,7 @@ fn save_local_action_turn(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     content: String,
     reply_to_id: Option<String>,
@@ -276,7 +277,7 @@ pub async fn send_message(
             trimmed, reply_to_id.as_deref(), from_peek,
             "Review the download details before allowing it.",
             Some((tool, ValidatedAction::DownloadYoutube(request))),
-            &db, &action_store, &app,
+            &app,
         );
     }
     let app_command = app_intent(trimmed);
@@ -297,7 +298,7 @@ pub async fn send_message(
         };
         return save_local_action_turn(
             trimmed, reply_to_id.as_deref(), from_peek, &reply, action,
-            &db, &action_store, &app,
+            &app,
         );
     }
     let is_local_ollama = cfg.llm.provider.trim() == "openai_compat"

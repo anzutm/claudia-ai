@@ -142,6 +142,9 @@ impl LlmError {
 pub trait LlmProvider: Send + Sync {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError>;
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError>;
+    async fn generate_raw_json(&self, request: &LlmRequest) -> Result<String, LlmError> {
+        self.generate_raw_text(request).await
+    }
 }
 
 pub fn shared_llm_client() -> Result<Client, LlmError> {
@@ -272,10 +275,10 @@ fn strip_markdown_fence(input: &str) -> String {
     let mut lines = trimmed.lines();
     let _first = lines.next();
     let mut collected: Vec<&str> = lines.collect();
-    if let Some(last) = collected.last() {
-        if last.trim() == "```" {
-            collected.pop();
-        }
+    if let Some(last) = collected.last()
+        && last.trim() == "```"
+    {
+        collected.pop();
     }
     collected.join("\n").trim().to_string()
 }
@@ -329,10 +332,10 @@ pub fn try_parse_claudia_reply(raw: &str) -> Option<ClaudiaReply> {
         return Some(normalize_parsed_reply(parsed, &cleaned));
     }
 
-    if let Some(slice) = extract_json_object(&cleaned) {
-        if let Ok(parsed) = serde_json::from_str::<RawClaudiaReply>(slice) {
-            return Some(normalize_parsed_reply(parsed, &cleaned));
-        }
+    if let Some(slice) = extract_json_object(&cleaned)
+        && let Ok(parsed) = serde_json::from_str::<RawClaudiaReply>(slice)
+    {
+        return Some(normalize_parsed_reply(parsed, &cleaned));
     }
 
     None

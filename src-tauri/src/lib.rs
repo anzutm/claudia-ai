@@ -28,16 +28,14 @@ use tauri::{Manager, WindowEvent};
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let (loaded_config, config_path) = load_or_create_config()
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+            let (loaded_config, config_path) =
+                load_or_create_config().map_err(std::io::Error::other)?;
 
-            secrets::ensure_secrets_file()
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+            secrets::ensure_secrets_file().map_err(std::io::Error::other)?;
 
             let _ = profile::load_or_create_profile();
 
-            let db_state = db::init_database()
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+            let db_state = db::init_database().map_err(std::io::Error::other)?;
 
             let start_hidden = loaded_config.window.start_hidden;
             let startup_ollama_url = if loaded_config.llm.provider.trim() == "openai_compat"
@@ -94,11 +92,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            if window.label() == "main"
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -126,6 +124,7 @@ pub fn run() {
             commands::actions::confirm_local_action,
             commands::actions::list_downloads,
             commands::actions::cancel_download,
+            commands::actions::dismiss_download,
             commands::actions::show_download_folder,
             commands::actions::reject_local_action,
             commands::actions::run_direct_media_control,

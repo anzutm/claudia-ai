@@ -38,14 +38,14 @@ fn percent_decode(raw: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
         } else if bytes[i] == b'+' {
             out.push(b' ');
             i += 1;
@@ -80,35 +80,35 @@ pub fn decode_html_entities(input: &str) -> String {
     while let Some(amp_idx) = rest.find('&') {
         out.push_str(&rest[..amp_idx]);
         let after_amp = &rest[amp_idx..];
-        if let Some(semi_idx) = after_amp.find(';') {
-            if semi_idx <= 12 {
-                let entity = &after_amp[..=semi_idx];
-                let replacement = match entity {
-                    "&amp;" => Some("&".to_string()),
-                    "&lt;" => Some("<".to_string()),
-                    "&gt;" => Some(">".to_string()),
-                    "&quot;" => Some("\"".to_string()),
-                    "&#39;" | "&#x27;" | "&apos;" => Some("'".to_string()),
-                    "&nbsp;" => Some(" ".to_string()),
-                    _ if entity.starts_with("&#x") || entity.starts_with("&#X") => {
-                        u32::from_str_radix(&entity[3..entity.len() - 1], 16)
-                            .ok()
-                            .and_then(char::from_u32)
-                            .map(|c| c.to_string())
-                    }
-                    _ if entity.starts_with("&#") => entity[2..entity.len() - 1]
-                        .parse::<u32>()
+        if let Some(semi_idx) = after_amp.find(';')
+            && semi_idx <= 12
+        {
+            let entity = &after_amp[..=semi_idx];
+            let replacement = match entity {
+                "&amp;" => Some("&".to_string()),
+                "&lt;" => Some("<".to_string()),
+                "&gt;" => Some(">".to_string()),
+                "&quot;" => Some("\"".to_string()),
+                "&#39;" | "&#x27;" | "&apos;" => Some("'".to_string()),
+                "&nbsp;" => Some(" ".to_string()),
+                _ if entity.starts_with("&#x") || entity.starts_with("&#X") => {
+                    u32::from_str_radix(&entity[3..entity.len() - 1], 16)
                         .ok()
                         .and_then(char::from_u32)
-                        .map(|c| c.to_string()),
-                    _ => None,
-                };
-
-                if let Some(rep) = replacement {
-                    out.push_str(&rep);
-                    rest = &after_amp[semi_idx + 1..];
-                    continue;
+                        .map(|c| c.to_string())
                 }
+                _ if entity.starts_with("&#") => entity[2..entity.len() - 1]
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string()),
+                _ => None,
+            };
+
+            if let Some(rep) = replacement {
+                out.push_str(&rep);
+                rest = &after_amp[semi_idx + 1..];
+                continue;
             }
         }
 

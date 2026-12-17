@@ -14,6 +14,18 @@ use super::{
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_RETRIES: usize = 3;
 
+#[derive(Clone, Copy)]
+enum GeminiOutputMode {
+    ClaudiaSchema,
+    JsonObject,
+    PlainText,
+}
+
+fn supports_thinking_level(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("gemini-3") || lower.starts_with("gemini-4")
+}
+
 pub struct GeminiProvider {
     client: Client,
     api_key: String,
@@ -31,7 +43,7 @@ impl GeminiProvider {
         })
     }
 
-    fn build_payload(&self, request: &LlmRequest, with_claudia_schema: bool) -> Value {
+    fn build_payload(&self, request: &LlmRequest, mode: GeminiOutputMode) -> Value {
         let contents: Vec<Value> = request
             .messages
             .iter()
@@ -46,10 +58,10 @@ impl GeminiProvider {
                     }
                     _ => msg.content.clone(),
                 };
-                if let Some(extra) = &msg.extra_context {
-                    if !extra.trim().is_empty() {
-                        text = format!("{}\n\n{}", extra.trim(), text);
-                    }
+                if let Some(extra) = &msg.extra_context
+                    && !extra.trim().is_empty()
+                {
+                    text = format!("{}\n\n{}", extra.trim(), text);
                 }
 
                 let mut parts = vec![json!({ "text": text })];
@@ -71,15 +83,22 @@ impl GeminiProvider {
 
         let mut generation_config = json!({
             "temperature": request.temperature,
-            "maxOutputTokens": 1024,
-            "thinkingConfig": {
-                "thinkingLevel": "LOW"
-            },
-            "responseMimeType": "application/json"
+            "maxOutputTokens": 1024
         });
 
-        if with_claudia_schema {
-            if let Some(obj) = generation_config.as_object_mut() {
+        if let Some(obj) = generation_config.as_object_mut() {
+            if supports_thinking_level(&self.model) {
+                obj.insert(
+                    "thinkingConfig".to_string(),
+                    json!({
+                        "thinkingLevel": "LOW"
+                    }),
+                );
+            }
+            if matches!(mode, GeminiOutputMode::ClaudiaSchema | GeminiOutputMode::JsonObject) {
+                obj.insert("responseMimeType".to_string(), json!("application/json"));
+            }
+            if matches!(mode, GeminiOutputMode::ClaudiaSchema) {
                 obj.insert(
                     "responseSchema".to_string(),
                     json!({
@@ -319,13 +338,87 @@ fn map_http_error(status: StatusCode, body_text: &str) -> LlmError {
 #[async_trait]
 impl LlmProvider for GeminiProvider {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError> {
-        let payload = self.build_payload(request, true);
+        let payload = self.build_payload(request, GeminiOutputMode::ClaudiaSchema);
         let text = self.send_generate_request(payload).await?;
         Ok(parse_claudia_reply(&text))
     }
 
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError> {
-        let payload = self.build_payload(request, false);
+        let payload = self.build_payload(request, GeminiOutputMode::PlainText);
         self.send_generate_request(payload).await
+    }
+
+    async fn generate_raw_json(&self, request: &LlmRequest) -> Result<String, LlmError> {
+        let payload = self.build_payload(request, GeminiOutputMode::JsonObject);
+        self.send_generate_request(payload).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::LlmMessage;
+
+    fn sample_request() -> LlmRequest {
+        LlmRequest {
+            system_prompt: "You are Claudia.".to_string(),
+            messages: vec![LlmMessage {
+                role: MessageRole::User,
+                content: "Halo".to_string(),
+                reply_to_snippet: None,
+                extra_context: None,
+                image: None,
+            }],
+            temperature: 0.4,
+        }
+    }
+
+    #[test]
+    fn payload_output_modes_respect_plain_text_vs_json() {
+        let provider =
+            GeminiProvider::new("test-key".to_string(), "gemini-3.5-flash-lite".to_string())
+                .unwrap();
+
+        let plain = provider.build_payload(&sample_request(), GeminiOutputMode::PlainText);
+        assert!(plain["generationConfig"].get("responseMimeType").is_none());
+        assert!(plain["generationConfig"].get("responseSchema").is_none());
+
+        let raw_json = provider.build_payload(&sample_request(), GeminiOutputMode::JsonObject);
+        assert_eq!(
+            raw_json["generationConfig"].get("responseMimeType"),
+            Some(&json!("application/json"))
+        );
+        assert!(raw_json["generationConfig"].get("responseSchema").is_none());
+
+        let schema = provider.build_payload(&sample_request(), GeminiOutputMode::ClaudiaSchema);
+        assert_eq!(
+            schema["generationConfig"].get("responseMimeType"),
+            Some(&json!("application/json"))
+        );
+        assert!(schema["generationConfig"].get("responseSchema").is_some());
+    }
+
+    #[test]
+    fn thinking_config_is_only_sent_for_gemini_3_and_4_models() {
+        let g3 = GeminiProvider::new("k".into(), "gemini-3.5-flash-lite".into()).unwrap();
+        assert_eq!(
+            g3.build_payload(&sample_request(), GeminiOutputMode::PlainText)["generationConfig"]
+                .get("thinkingConfig"),
+            Some(&json!({ "thinkingLevel": "LOW" }))
+        );
+
+        let g4 = GeminiProvider::new("k".into(), "gemini-4-hydrogen".into()).unwrap();
+        assert!(
+            g4.build_payload(&sample_request(), GeminiOutputMode::PlainText)["generationConfig"]
+                .get("thinkingConfig")
+                .is_some()
+        );
+
+        let g25 = GeminiProvider::new("k".into(), "gemini-2.5-flash".into()).unwrap();
+        assert!(
+            g25.build_payload(&sample_request(), GeminiOutputMode::PlainText)["generationConfig"]
+                .get("thinkingConfig")
+                .is_none()
+        );
     }
 }

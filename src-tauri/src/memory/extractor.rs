@@ -99,7 +99,7 @@ impl MemoryExtractionState {
         self.mark_chat_activity();
         let interval = every_n.max(1);
         let count = self.user_message_count.fetch_add(1, Ordering::Relaxed) + 1;
-        count % interval == 0
+        count.is_multiple_of(interval)
     }
 
     fn try_acquire(&self) -> Option<ExtractionRunningGuard<'_>> {
@@ -135,10 +135,10 @@ fn strip_fence(raw: &str) -> String {
     let mut lines = trimmed.lines();
     let _ = lines.next();
     let mut collected: Vec<&str> = lines.collect();
-    if let Some(last) = collected.last() {
-        if last.trim() == "```" {
-            collected.pop();
-        }
+    if let Some(last) = collected.last()
+        && last.trim() == "```"
+    {
+        collected.pop();
     }
     collected.join("\n").trim().to_string()
 }
@@ -148,12 +148,11 @@ fn parse_extracted_memories(raw: &str) -> Vec<ExtractedMemoryEntry> {
     if let Ok(parsed) = serde_json::from_str::<ExtractionResponse>(&cleaned) {
         return parsed.memories.unwrap_or_default();
     }
-    if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}')) {
-        if end > start {
-            if let Ok(parsed) = serde_json::from_str::<ExtractionResponse>(&cleaned[start..=end]) {
-                return parsed.memories.unwrap_or_default();
-            }
-        }
+    if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}'))
+        && end > start
+        && let Ok(parsed) = serde_json::from_str::<ExtractionResponse>(&cleaned[start..=end])
+    {
+        return parsed.memories.unwrap_or_default();
     }
     Vec::new()
 }
@@ -208,9 +207,7 @@ fn parse_consolidation(raw: &str, candidates: &[MemoryItem]) -> Option<Consolida
             let (id, content) = decision.strip_prefix("UPDATE:")?.split_once(':')?;
             let candidate = id.trim().parse::<usize>().ok()?.checked_sub(1)?;
             // Do not overwrite facts that were too long to show to the classifier.
-            if safe_fact(&candidates.get(candidate)?.content).is_none() {
-                return None;
-            }
+            safe_fact(&candidates.get(candidate)?.content)?;
             Some(Consolidation::Update {
                 candidate,
                 content: safe_fact(content)?.to_owned(),
@@ -263,7 +260,7 @@ async fn classify(
         }],
         temperature: 0.0,
     };
-    let reply = provider.generate_raw_text(&request).await.ok()?;
+    let reply = provider.generate_raw_json(&request).await.ok()?;
     parse_consolidation(&reply, candidates)
 }
 
@@ -423,7 +420,7 @@ Importance antara 1 dan 5. Gunakan {{"memories":[]}} jika tidak ada fakta."#,
     };
 
     let raw_reply = provider
-        .generate_raw_text(&request)
+        .generate_raw_json(&request)
         .await
         .map_err(|err| err.to_user_message())?;
 
@@ -494,15 +491,13 @@ pub fn spawn_background_memory_extraction(app: AppHandle, is_local_ollama: bool)
         if let (Some(cfg_state), Some(guard_state)) = (
             app.try_state::<ConfigState>(),
             app.try_state::<ResourceGuardState>(),
-        ) {
-            if cfg_state
-                .snapshot()
-                .map(|c| c.resource_guard.pause_background_llm)
-                .unwrap_or(true)
-                && guard_state.is_active()
-            {
-                return;
-            }
+        ) && cfg_state
+            .snapshot()
+            .map(|c| c.resource_guard.pause_background_llm)
+            .unwrap_or(true)
+            && guard_state.is_active()
+        {
+            return;
         }
 
         if extract_memories_from_recent_chat(&app, 14).await.is_err() {
@@ -561,7 +556,7 @@ mod tests {
         .unwrap();
         let new_fact = "Now prefers KDE for desktop development";
         let candidates = overlapping_memories(&conn, "preference", new_fact).unwrap();
-        assert_eq!(candidates, [old.clone()]);
+        assert_eq!(candidates, std::slice::from_ref(&old));
         assert!(parse_consolidation("UPDATE:2:Wrong target", &candidates).is_none());
         let decision = parse_consolidation(
             r#"{"decision":"UPDATE:1:Now prefers KDE for desktop development"}"#,

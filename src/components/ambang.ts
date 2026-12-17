@@ -21,14 +21,24 @@ export function icon(name: keyof typeof paths): string {
     stroke-width="${name === "more" ? 3.2 : 1.7}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
 }
 
-// Keep only small rasters in memory. WebKitGTK aliases the original 1254 px
-// line art noticeably when scaling directly to the size of the dock.
+// Avatars are pre-resized to 256px WebP; keep progressive downscaling only
+// if an oversized custom image (>256px) is ever loaded.
 const poses = new Map<ClaudiaEmotion, Promise<HTMLCanvasElement | null>>();
 async function rasterize(mood: ClaudiaEmotion) {
   const img = new Image();
-  img.src = `/avatar/claudia-${mood}.png`;
+  img.decoding = "async";
+  img.src = `/avatar/claudia-${mood}.webp`;
   try {
     await img.decode();
+    if (img.naturalWidth <= 256 && img.naturalHeight <= 256) {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth || 256;
+      canvas.height = img.naturalHeight || 256;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    }
     let source: HTMLImageElement | HTMLCanvasElement = img;
     for (const size of [768, 384, 256]) {
       const canvas = document.createElement("canvas");

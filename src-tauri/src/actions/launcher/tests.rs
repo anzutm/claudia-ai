@@ -72,8 +72,10 @@ fn approval_cannot_follow_replacement_or_be_replayed() {
 
 #[test]
 fn old_permissions_never_authorize_close() {
-    let mut config = crate::config::ActionsConfig::default();
-    config.always_allowed_actions = vec!["launch_app".into(), " CLOSE_APP ".into()];
+    let config = crate::config::ActionsConfig {
+        always_allowed_actions: vec!["launch_app".into(), " CLOSE_APP ".into()],
+        ..Default::default()
+    };
     assert!(config.is_always_allowed("launch_app"));
     assert!(!config.is_always_allowed("close_app"));
 }

@@ -212,14 +212,12 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
         let mut last_proactive_eval = Instant::now();
         let mut timer_probe_failures: u8 = 0;
 
-        loop {
-            let (proactive_cfg, context_cfg, guard_cfg) = match app
-                .try_state::<ConfigState>()
-                .and_then(|state| state.snapshot().ok())
-            {
-                Some(cfg) => (cfg.proactive, cfg.context, cfg.resource_guard),
-                None => break,
-            };
+        while let Some(cfg) = app
+            .try_state::<ConfigState>()
+            .and_then(|state| state.snapshot().ok())
+        {
+            let (proactive_cfg, context_cfg, guard_cfg) =
+                (cfg.proactive, cfg.context, cfg.resource_guard);
 
             let tick_secs = guard_cfg.check_interval_secs.clamp(3, 60);
             sleep(Duration::from_secs(tick_secs)).await;

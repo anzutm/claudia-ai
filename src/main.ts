@@ -813,9 +813,9 @@ async function bootstrap(): Promise<void> {
     activeSessionId = history.session_id;
     currentProviderSettings = providerSettings;
     if (Number.isFinite(config.appearance.opacity)) {
-      // Apply configured transparency over a dark reading surface.
+      // Map [0.25..1.0] into [0.79..1.00] so default 0.50 resolves to 0.86 frosted glass.
       const opacity = Math.min(1, Math.max(0.25, config.appearance.opacity));
-      root.style.setProperty("--surface-opacity", String(0.94 + 0.06 * opacity));
+      root.style.setProperty("--surface-opacity", String(0.72 + 0.28 * opacity));
     }
     dynamicTintEnabled = config.appearance.dynamic_tint ?? true;
     headerController.setTint(dynamicTintEnabled);

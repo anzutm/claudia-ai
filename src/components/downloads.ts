@@ -1,5 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { cancelDownload, listDownloads, showDownloadFolder, type DownloadSnapshot } from "../lib/ipc";
+import {
+  cancelDownload,
+  dismissDownload,
+  listDownloads,
+  showDownloadFolder,
+  type DownloadSnapshot,
+} from "../lib/ipc";
 
 export function createDownloadPanel(onEmpty: () => void): HTMLElement {
   const panel = document.createElement("details");
@@ -12,10 +18,8 @@ export function createDownloadPanel(onEmpty: () => void): HTMLElement {
   panel.append(title, list);
 
   const rows = new Map<string, { element: HTMLElement; revision: number; dispose: () => void }>();
-  const dismissed = new Set<string>();
 
   function update(job: DownloadSnapshot): void {
-    if (dismissed.has(job.id)) return;
     const existing = rows.get(job.id);
     if (existing && existing.revision >= job.revision) return;
     const active = ["queued", "downloading", "merging"].includes(job.status);
@@ -42,10 +46,12 @@ export function createDownloadPanel(onEmpty: () => void): HTMLElement {
   function dismiss(id: string): void {
     const entry = rows.get(id);
     if (!entry) return;
-    dismissed.add(id);
     entry.dispose();
     entry.element.remove();
     rows.delete(id);
+    void dismissDownload(id).catch(() => {
+      // Ignore transient IPC failure if the job already aged out.
+    });
     if (rows.size === 0) {
       panel.open = false;
       panel.hidden = true;

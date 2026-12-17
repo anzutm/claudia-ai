@@ -81,10 +81,9 @@ impl ResourceGuardTracker {
                 self.reason = None;
             }
             GuardMode::Auto => {
-                if !cfg.enabled {
-                    self.active = false;
-                    self.reason = None;
-                } else if self.active && self.reason.as_deref() == Some("Manual Gaming Mode") {
+                if !cfg.enabled
+                    || (self.active && self.reason.as_deref() == Some("Manual Gaming Mode"))
+                {
                     self.active = false;
                     self.reason = None;
                 }

@@ -66,12 +66,13 @@ fn load_or_create_profile_at(
     }
 
     let current_mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    if let Ok(guard) = cache_slot.lock() {
-        if let Some(cached) = guard.as_ref() {
-            if cached.path == path && current_mtime.is_some() && cached.modified == current_mtime {
-                return cached.profile.clone();
-            }
-        }
+    if let Ok(guard) = cache_slot.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.path == path
+        && current_mtime.is_some()
+        && cached.modified == current_mtime
+    {
+        return cached.profile.clone();
     }
 
     let parsed = match fs::read_to_string(path) {

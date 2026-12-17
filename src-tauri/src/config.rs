@@ -44,20 +44,11 @@ impl Default for AppearanceConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
-pub struct ProviderConfig {
-    pub active: String,
-    pub model: String,
-}
-
-impl Default for ProviderConfig {
-    fn default() -> Self {
-        Self {
-            active: "gemini".to_string(),
-            model: "gemini-2.5-flash".to_string(),
-        }
-    }
+struct LegacyProviderConfig {
+    pub active: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,11 +343,10 @@ impl Default for OverlayConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[serde(from = "RawAppConfig")]
 pub struct AppConfig {
     pub window: WindowConfig,
     pub appearance: AppearanceConfig,
-    pub provider: ProviderConfig,
     pub llm: LlmConfig,
     pub context: ContextConfig,
     pub proactive: ProactiveConfig,
@@ -365,6 +355,59 @@ pub struct AppConfig {
     pub openai_compat: OpenAiCompatConfig,
     pub resource_guard: ResourceGuardConfig,
     pub overlay: OverlayConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct RawAppConfig {
+    pub window: WindowConfig,
+    pub appearance: AppearanceConfig,
+    pub provider: Option<LegacyProviderConfig>,
+    pub llm: Option<LlmConfig>,
+    pub context: ContextConfig,
+    pub proactive: ProactiveConfig,
+    pub actions: ActionsConfig,
+    pub memory: MemoryConfig,
+    pub openai_compat: OpenAiCompatConfig,
+    pub resource_guard: ResourceGuardConfig,
+    pub overlay: OverlayConfig,
+}
+
+impl From<RawAppConfig> for AppConfig {
+    fn from(raw: RawAppConfig) -> Self {
+        let llm = match raw.llm {
+            Some(llm) => llm,
+            None => {
+                let mut migrated = LlmConfig::default();
+                if let Some(legacy) = raw.provider {
+                    if let Some(active) = legacy.active.map(|s| s.trim().to_string())
+                        && !active.is_empty()
+                    {
+                        migrated.provider = active;
+                    }
+                    if let Some(model) = legacy.model.map(|s| s.trim().to_string())
+                        && !model.is_empty()
+                    {
+                        migrated.model = model;
+                    }
+                }
+                migrated
+            }
+        };
+
+        Self {
+            window: raw.window,
+            appearance: raw.appearance,
+            llm,
+            context: raw.context,
+            proactive: raw.proactive,
+            actions: raw.actions,
+            memory: raw.memory,
+            openai_compat: raw.openai_compat,
+            resource_guard: raw.resource_guard,
+            overlay: raw.overlay,
+        }
+    }
 }
 
 pub struct ConfigState {
@@ -530,7 +573,6 @@ mod tests {
         let updated = state
             .update_and_save(|cfg| {
                 cfg.llm.provider = "openai_compat".to_string();
-                cfg.provider.active = "openai_compat".to_string();
                 cfg.openai_compat.base_url = "http://127.0.0.1:11434/v1".to_string();
                 cfg.openai_compat.model = "qwen2.5:14b".to_string();
                 Ok(())
@@ -587,5 +629,33 @@ allowed_apps = ["kitty"]
         assert!(parsed.overlay.enabled);
         assert_eq!(parsed.overlay.mode, "pill");
         assert_eq!(parsed.overlay.auto_hide_bubble_secs, 10);
+    }
+
+    #[test]
+    fn migrates_legacy_provider_section_and_prefers_llm_when_present() {
+        let legacy_only = r#"
+[provider]
+active = "openai_compat"
+model = "gemini-3.5-flash-lite"
+"#;
+        let migrated: AppConfig = toml::from_str(legacy_only).unwrap();
+        assert_eq!(migrated.llm.provider, "openai_compat");
+        assert_eq!(migrated.llm.model, "gemini-3.5-flash-lite");
+
+        let serialized = toml::to_string_pretty(&migrated).unwrap();
+        assert!(!serialized.contains("[provider]"));
+
+        let both = r#"
+[provider]
+active = "gemini"
+model = "gemini-2.5-flash"
+
+[llm]
+provider = "openai_compat"
+model = "gemini-4-hydrogen"
+"#;
+        let modern: AppConfig = toml::from_str(both).unwrap();
+        assert_eq!(modern.llm.provider, "openai_compat");
+        assert_eq!(modern.llm.model, "gemini-4-hydrogen");
     }
 }

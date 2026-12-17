@@ -102,6 +102,7 @@ export function buildStickerElement(rawId: string): HTMLElement | null {
 
   const img = document.createElement("img");
   img.className = "sticker-img";
+  img.decoding = "async";
   img.alt = `Stiker Claudia (${id})`;
 
   const svgHost = document.createElement("div");
@@ -117,24 +118,12 @@ export function buildStickerElement(rawId: string): HTMLElement | null {
     pat: "happy",
   };
   const fallbackEmotion = STICKER_TO_AVATAR[id] ?? "neutral";
-  const candidates = [
-    `/stickers/${encodeURIComponent(id)}.png`,
-    `/stickers/${encodeURIComponent(id)}.webp`,
-    `/avatar/claudia-${fallbackEmotion}.png`,
-  ];
-
-  let idx = 0;
   img.addEventListener("error", () => {
-    idx += 1;
-    if (idx < candidates.length) {
-      img.src = candidates[idx];
-      return;
-    }
     img.classList.add("is-hidden");
     svgHost.classList.remove("is-hidden");
   });
 
-  img.src = candidates[0];
+  img.src = `/avatar/claudia-${fallbackEmotion}.webp`;
 
   const caption = document.createElement("span");
   caption.className = "sticker-caption";

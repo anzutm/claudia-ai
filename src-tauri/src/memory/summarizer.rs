@@ -96,10 +96,10 @@ fn clean_summary_output(raw: &str, max_chars: usize) -> String {
         let mut lines = trimmed.lines();
         let _ = lines.next();
         let mut collected: Vec<&str> = lines.collect();
-        if let Some(last) = collected.last() {
-            if last.trim() == "```" {
-                collected.pop();
-            }
+        if let Some(last) = collected.last()
+            && last.trim() == "```"
+        {
+            collected.pop();
         }
         collected.join("\n").trim().to_string()
     } else {

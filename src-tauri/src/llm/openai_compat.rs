@@ -16,6 +16,13 @@ use super::{
 const MAX_RETRIES: usize = 2;
 const DEFAULT_MAX_TOKENS: u32 = 1024;
 
+#[derive(Clone, Copy)]
+enum OpenAiOutputMode {
+    ClaudiaSchema,
+    JsonObject,
+    PlainText,
+}
+
 pub struct OpenAiCompatibleProvider {
     client: Client,
     base_url: String,
@@ -46,8 +53,8 @@ impl OpenAiCompatibleProvider {
         })
     }
 
-    fn build_payload(&self, request: &LlmRequest, stream: bool, chat_reply: bool) -> Value {
-        let structured_qwen_chat = chat_reply
+    fn build_payload(&self, request: &LlmRequest, stream: bool, mode: OpenAiOutputMode) -> Value {
+        let structured_qwen_chat = matches!(mode, OpenAiOutputMode::ClaudiaSchema)
             && is_local_ollama_url(&self.base_url)
             && self.model.trim().eq_ignore_ascii_case("qwen2.5:3b");
         let mut messages = vec![json!({
@@ -67,10 +74,10 @@ impl OpenAiCompatibleProvider {
                 }
                 _ => msg.content.clone(),
             };
-            if let Some(extra) = &msg.extra_context {
-                if !extra.trim().is_empty() {
-                    text = format!("{}\n\n{}", extra.trim(), text);
-                }
+            if let Some(extra) = &msg.extra_context
+                && !extra.trim().is_empty()
+            {
+                text = format!("{}\n\n{}", extra.trim(), text);
             }
 
             // Prior assistant replies should model the same format as the next
@@ -109,11 +116,12 @@ impl OpenAiCompatibleProvider {
             "stream": stream
         });
 
-        if is_local_ollama_url(&self.base_url) {
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("reasoning_effort".to_string(), json!("none"));
-                let format = if structured_qwen_chat {
-                    json!({
+        if is_local_ollama_url(&self.base_url)
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("reasoning_effort".to_string(), json!("none"));
+            let format = if structured_qwen_chat {
+                Some(json!({
                         "type": "json_schema",
                         "json_schema": {
                             "name": "claudia_reply",
@@ -143,11 +151,14 @@ impl OpenAiCompatibleProvider {
                                 }
                             }
                         }
-                    })
-                } else {
-                    json!({ "type": "json_object" })
-                };
-                obj.insert("response_format".into(), format);
+                    }))
+            } else if matches!(mode, OpenAiOutputMode::ClaudiaSchema | OpenAiOutputMode::JsonObject) {
+                Some(json!({ "type": "json_object" }))
+            } else {
+                None
+            };
+            if let Some(fmt) = format {
+                obj.insert("response_format".into(), fmt);
             }
         }
 
@@ -180,7 +191,7 @@ impl OpenAiCompatibleProvider {
         }
 
         let endpoint = format!("{}/chat/completions", base);
-        let payload = self.build_payload(request, true, true);
+        let payload = self.build_payload(request, true, OpenAiOutputMode::ClaudiaSchema);
 
         for attempt in 0..=MAX_RETRIES {
             let started = Instant::now();
@@ -193,10 +204,10 @@ impl OpenAiCompatibleProvider {
             );
 
             let mut req_builder = self.client.post(&endpoint).json(&payload);
-            if let Some(key) = &self.api_key {
-                if !key.trim().is_empty() {
-                    req_builder = req_builder.bearer_auth(key.trim());
-                }
+            if let Some(key) = &self.api_key
+                && !key.trim().is_empty()
+            {
+                req_builder = req_builder.bearer_auth(key.trim());
             }
 
             match req_builder.send().await {
@@ -295,10 +306,10 @@ impl OpenAiCompatibleProvider {
                             if let Some(choice) =
                                 chunk_json.choices.and_then(|mut c| c.drain(..).next())
                             {
-                                if let Some(reason) = choice.finish_reason {
-                                    if !reason.is_empty() {
-                                        finish_reason = Some(reason);
-                                    }
+                                if let Some(reason) = choice.finish_reason
+                                    && !reason.is_empty()
+                                {
+                                    finish_reason = Some(reason);
                                 }
                                 if let Some(delta_text) = choice.delta.and_then(|d| d.content) {
                                     accumulated.push_str(&delta_text);
@@ -380,7 +391,7 @@ impl OpenAiCompatibleProvider {
     async fn request_completion(
         &self,
         request: &LlmRequest,
-        chat_reply: bool,
+        mode: OpenAiOutputMode,
     ) -> Result<RawCompletionOutput, LlmError> {
         let _activity = if is_local_ollama_url(&self.base_url) {
             Some(MODEL_ACTIVITY.read().await)
@@ -400,7 +411,7 @@ impl OpenAiCompatibleProvider {
         }
 
         let endpoint = format!("{}/chat/completions", base);
-        let payload = self.build_payload(request, false, chat_reply);
+        let payload = self.build_payload(request, false, mode);
 
         for attempt in 0..=MAX_RETRIES {
             let started = Instant::now();
@@ -413,10 +424,10 @@ impl OpenAiCompatibleProvider {
             );
 
             let mut req_builder = self.client.post(&endpoint).json(&payload);
-            if let Some(key) = &self.api_key {
-                if !key.trim().is_empty() {
-                    req_builder = req_builder.bearer_auth(key.trim());
-                }
+            if let Some(key) = &self.api_key
+                && !key.trim().is_empty()
+            {
+                req_builder = req_builder.bearer_auth(key.trim());
             }
 
             match req_builder.send().await {
@@ -733,12 +744,23 @@ fn map_http_error(status: StatusCode, body: &str) -> LlmError {
 #[async_trait]
 impl LlmProvider for OpenAiCompatibleProvider {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError> {
-        let output = self.request_completion(request, true).await?;
+        let output = self
+            .request_completion(request, OpenAiOutputMode::ClaudiaSchema)
+            .await?;
         resolve_completion_reply(&output.text, output.finish_reason.as_deref())
     }
 
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError> {
-        let output = self.request_completion(request, false).await?;
+        let output = self
+            .request_completion(request, OpenAiOutputMode::PlainText)
+            .await?;
+        Ok(output.text)
+    }
+
+    async fn generate_raw_json(&self, request: &LlmRequest) -> Result<String, LlmError> {
+        let output = self
+            .request_completion(request, OpenAiOutputMode::JsonObject)
+            .await?;
         Ok(output.text)
     }
 }
@@ -775,7 +797,7 @@ mod tests {
             for end in ["", "data: broken\n\n", "data: [DONE]\n\n"] {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut buf = [0; 4096];
-                socket.read(&mut buf).unwrap();
+                let _ = socket.read(&mut buf).unwrap();
                 let body = format!("data: {chunk}\n\n{end}");
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -804,7 +826,7 @@ mod tests {
             None,
         )
         .expect("provider should build");
-        let payload = provider.build_payload(&sample_request(), false, true);
+        let payload = provider.build_payload(&sample_request(), false, OpenAiOutputMode::ClaudiaSchema);
         assert_eq!(payload.get("reasoning_effort"), Some(&json!("none")));
         assert_eq!(
             payload.get("response_format"),
@@ -819,7 +841,7 @@ mod tests {
             "http://localhost:11434/v1".into(), "qwen2.5:3b".into(), None,
         ).unwrap();
         for stream in [false, true] {
-            let payload = provider.build_payload(&sample_request(), stream, true);
+            let payload = provider.build_payload(&sample_request(), stream, OpenAiOutputMode::ClaudiaSchema);
             let schema = &payload["response_format"]["json_schema"]["schema"];
             assert_eq!(schema["properties"]["bubbles"]["minItems"], 1);
             assert!(schema["required"].as_array().unwrap().contains(&json!("bubbles")));
@@ -829,12 +851,15 @@ mod tests {
         prior.role = MessageRole::Assistant;
         prior.content = "Hei!".into();
         request.messages.insert(0, prior);
-        let chat = provider.build_payload(&request, false, true);
+        let chat = provider.build_payload(&request, false, OpenAiOutputMode::ClaudiaSchema);
         let replayed: Value = serde_json::from_str(chat["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(replayed["bubbles"], json!(["Hei!"]));
-        let raw = provider.build_payload(&request, false, false);
-        assert_eq!(raw["messages"][1]["content"], "Hei!");
-        assert_eq!(raw["response_format"], json!({"type": "json_object"}));
+        let raw_json = provider.build_payload(&request, false, OpenAiOutputMode::JsonObject);
+        assert_eq!(raw_json["messages"][1]["content"], "Hei!");
+        assert_eq!(raw_json["response_format"], json!({"type": "json_object"}));
+        let raw_text = provider.build_payload(&request, false, OpenAiOutputMode::PlainText);
+        assert_eq!(raw_text["messages"][1]["content"], "Hei!");
+        assert!(raw_text.get("response_format").is_none());
     }
 
     #[test]
@@ -845,7 +870,7 @@ mod tests {
             None,
         )
         .expect("provider should build");
-        let payload = provider.build_payload(&sample_request(), false, true);
+        let payload = provider.build_payload(&sample_request(), false, OpenAiOutputMode::ClaudiaSchema);
         assert!(payload.get("reasoning_effort").is_none());
         assert_eq!(payload.get("max_tokens"), Some(&json!(1024)));
     }

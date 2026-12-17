@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 const ENV_GEMINI_API_KEY: &str = "CLAUDIA_GEMINI_API_KEY";
 const ENV_OPENAI_API_KEY: &str = "CLAUDIA_OPENAI_API_KEY";
@@ -22,9 +23,25 @@ struct SecretsFile {
     openai_api_key: String,
 }
 
-fn secrets_cache() -> &'static Mutex<Option<(PathBuf, SecretsFile)>> {
-    static CACHE: OnceLock<Mutex<Option<(PathBuf, SecretsFile)>>> = OnceLock::new();
+#[derive(Clone)]
+struct CachedSecrets {
+    path: PathBuf,
+    exists: bool,
+    modified: Option<SystemTime>,
+    len: u64,
+    data: SecretsFile,
+}
+
+fn secrets_cache() -> &'static Mutex<Option<CachedSecrets>> {
+    static CACHE: OnceLock<Mutex<Option<CachedSecrets>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn file_stamp(path: &Path) -> (bool, Option<SystemTime>, u64) {
+    match fs::metadata(path) {
+        Ok(meta) => (true, meta.modified().ok(), meta.len()),
+        Err(_) => (false, None, 0),
+    }
 }
 
 pub fn resolve_secrets_path() -> Result<PathBuf, String> {
@@ -62,15 +79,24 @@ fn enforce_private_permissions(_path: &Path) -> Result<(), String> {
 }
 
 fn read_secrets_file(path: &Path) -> Result<SecretsFile, String> {
-    if let Ok(guard) = secrets_cache().lock() {
-        if let Some((cached_path, cached_data)) = guard.as_ref() {
-            if cached_path == path {
-                return Ok(cached_data.clone());
-            }
-        }
+    read_secrets_file_with_cache(path, secrets_cache())
+}
+
+fn read_secrets_file_with_cache(
+    path: &Path,
+    cache_slot: &Mutex<Option<CachedSecrets>>,
+) -> Result<SecretsFile, String> {
+    let (exists, modified, len) = file_stamp(path);
+    if let Ok(guard) = cache_slot.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.path == path
+        && cached.exists == exists
+        && (!exists || (modified.is_some() && cached.modified == modified && cached.len == len))
+    {
+        return Ok(cached.data.clone());
     }
 
-    let parsed = if !path.exists() {
+    let parsed = if !exists {
         SecretsFile::default()
     } else {
         let raw = fs::read_to_string(path).map_err(|err| {
@@ -90,8 +116,15 @@ fn read_secrets_file(path: &Path) -> Result<SecretsFile, String> {
         })?
     };
 
-    if let Ok(mut guard) = secrets_cache().lock() {
-        *guard = Some((path.to_path_buf(), parsed.clone()));
+    let (post_exists, post_modified, post_len) = file_stamp(path);
+    if let Ok(mut guard) = cache_slot.lock() {
+        *guard = Some(CachedSecrets {
+            path: path.to_path_buf(),
+            exists: post_exists,
+            modified: post_modified,
+            len: post_len,
+            data: parsed.clone(),
+        });
     }
 
     Ok(parsed)
@@ -137,8 +170,15 @@ fn write_secrets_file(path: &Path, data: &SecretsFile) -> Result<(), String> {
     })?;
 
     enforce_private_permissions(path)?;
+    let (exists, modified, len) = file_stamp(path);
     if let Ok(mut guard) = secrets_cache().lock() {
-        *guard = Some((path.to_path_buf(), data.clone()));
+        *guard = Some(CachedSecrets {
+            path: path.to_path_buf(),
+            exists,
+            modified,
+            len,
+            data: data.clone(),
+        });
     }
     Ok(())
 }
@@ -247,4 +287,35 @@ pub fn clear_openai_api_key() -> Result<ApiKeyStatus, String> {
     payload.openai_api_key.clear();
     write_secrets_file(&path, &payload)?;
     get_openai_api_key_status_info()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_secrets_cache_invalidates_on_external_edit_or_removal() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "claudia-secrets-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("secrets.toml");
+        let cache: Mutex<Option<CachedSecrets>> = Mutex::new(None);
+
+        fs::write(&path, "gemini_api_key = \"first-key-1234\"\n").unwrap();
+        let first = read_secrets_file_with_cache(&path, &cache).unwrap();
+        assert_eq!(first.gemini_api_key, "first-key-1234");
+
+        // External overwrite changes file length (and mtime), invalidating cache immediately.
+        fs::write(&path, "gemini_api_key = \"updated-external-key-5678\"\n").unwrap();
+        let updated = read_secrets_file_with_cache(&path, &cache).unwrap();
+        assert_eq!(updated.gemini_api_key, "updated-external-key-5678");
+
+        fs::remove_file(&path).unwrap();
+        let removed = read_secrets_file_with_cache(&path, &cache).unwrap();
+        assert!(removed.gemini_api_key.is_empty());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }

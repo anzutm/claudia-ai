@@ -54,15 +54,15 @@ fn extract_exec_basename(raw_exec: &str) -> String {
     }
 
     // Handle quoted executable path like `"/usr/bin/code" %F`
-    if let Some(stripped) = rest.strip_prefix('"') {
-        if let Some(end_quote) = stripped.find('"') {
-            let token = &stripped[..end_quote];
-            return Path::new(token)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(token)
-                .to_string();
-        }
+    if let Some(stripped) = rest.strip_prefix('"')
+        && let Some(end_quote) = stripped.find('"')
+    {
+        let token = &stripped[..end_quote];
+        return Path::new(token)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(token)
+            .to_string();
     }
 
     // Skip `env` and `KEY=VALUE` wrappers when present
@@ -513,7 +513,7 @@ Exec=/usr/share/code/code --new-window %F
         )
         .unwrap();
 
-        let scanned = scan_xdg_desktop_apps(&[temp_dir.clone()]);
+        let scanned = scan_xdg_desktop_apps(std::slice::from_ref(&temp_dir));
         assert_eq!(scanned.len(), 1);
         assert_eq!(scanned[0].desktop_id, "visible.desktop");
 

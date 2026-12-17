@@ -13,11 +13,6 @@ export interface AppearanceConfig {
   dynamic_tint: boolean;
 }
 
-export interface ProviderConfig {
-  active: string;
-  model: string;
-}
-
 export interface LlmConfig {
   provider: string;
   model: string;
@@ -89,7 +84,6 @@ export interface OverlayConfig {
 export interface AppConfig {
   window: WindowConfig;
   appearance: AppearanceConfig;
-  provider: ProviderConfig;
   llm: LlmConfig;
   context: ContextConfig;
   proactive: ProactiveConfig;
@@ -175,6 +169,10 @@ export function listDownloads(): Promise<DownloadSnapshot[]> {
 
 export function cancelDownload(id: string): Promise<void> {
   return invoke("cancel_download", { id });
+}
+
+export function dismissDownload(id: string): Promise<void> {
+  return invoke("dismiss_download", { id });
 }
 
 export function showDownloadFolder(id: string): Promise<void> {

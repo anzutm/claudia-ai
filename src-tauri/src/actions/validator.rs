@@ -403,16 +403,14 @@ pub fn validate_tool_request(
             Ok(ValidatedAction::CopyToClipboard { text })
         }
         "set_focus_mode" => {
-            let enabled = match req
-                .target
-                .as_deref()
-                .map(str::trim)
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("off") | Some("false") | Some("disable") => false,
-                _ => true,
-            };
+            let enabled = !matches!(
+                req.target
+                    .as_deref()
+                    .map(str::trim)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("off") | Some("false") | Some("disable")
+            );
 
             let duration_mins = if enabled {
                 req.value

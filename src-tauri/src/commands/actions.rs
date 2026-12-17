@@ -100,6 +100,11 @@ pub fn cancel_download(id: String, downloads: State<'_, Downloads>) -> Result<()
 }
 
 #[tauri::command]
+pub fn dismiss_download(id: String, downloads: State<'_, Downloads>) -> Result<(), String> {
+    downloads.dismiss(&id)
+}
+
+#[tauri::command]
 pub async fn show_download_folder(id: String, downloads: State<'_, Downloads>) -> Result<(), String> {
     let folder = downloads.saved_folder(&id)?;
     let mut command = tokio::process::Command::new("xdg-open");

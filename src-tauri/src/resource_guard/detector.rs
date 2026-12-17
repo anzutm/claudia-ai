@@ -178,12 +178,11 @@ pub async fn detect_heavy_workload(
         return Some(format!("Process: {}", proc_name));
     }
 
-    if cfg.detect_fullscreen {
-        if let Some(fs_reason) =
+    if cfg.detect_fullscreen
+        && let Some(fs_reason) =
             detect_hyprland_fullscreen(&cfg.fullscreen_ignore_classes, hyprctl_available).await
-        {
-            return Some(fs_reason);
-        }
+    {
+        return Some(fs_reason);
     }
 
     None

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="public/avatar/claudiapp.png" alt="Claudia" width="100" height="100">
+<img src="docs/assets/claudiapp.png" alt="Claudia" width="100" height="100">
 
 # Claudia
 
