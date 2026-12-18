@@ -18,8 +18,6 @@ use config::{load_or_create_config, ConfigState};
 use context::AmbientContextCache;
 use focus::FocusState;
 use llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
-use memory::extractor::MemoryExtractionState;
-use memory::summarizer::SummarizationState;
 use overlay::{sync_peek_visibility, OverlayState};
 use resource_guard::ResourceGuardState;
 use tauri::{Manager, WindowEvent};
@@ -41,7 +39,7 @@ pub fn run() {
             let startup_ollama_url = if loaded_config.llm.provider.trim() == "openai_compat"
                 && is_local_ollama_url(&loaded_config.openai_compat.base_url)
             {
-                Some(loaded_config.openai_compat.base_url.clone())
+                Some((loaded_config.openai_compat.base_url.clone(), loaded_config.openai_compat.local_context_tokens()))
             } else {
                 None
             };
@@ -53,18 +51,18 @@ pub fn run() {
             app.manage(actions::download::Downloads::default());
             app.manage(LaunchedApps::default());
             app.manage(commands::read_turn::ReadTurns::default());
-            app.manage(MemoryExtractionState::default());
-            app.manage(SummarizationState::default());
+            app.manage(commands::skills::Reviews::default());
+            app.manage(commands::chat::ActiveChatCancel::default());
             app.manage(OllamaProcessManager::default());
             app.manage(AmbientContextCache::default());
             app.manage(ResourceGuardState::default());
             app.manage(OverlayState::default());
 
-            if let Some(base_url) = startup_ollama_url {
+            if let Some((base_url, context_tokens)) = startup_ollama_url {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let manager = app_handle.state::<OllamaProcessManager>();
-                    if let Err(err) = manager.ensure_running(&base_url).await {
+                    if let Err(err) = manager.ensure_running(&base_url, context_tokens).await {
                         eprintln!("[claudia][ollama] startup auto-start failed: {}", err);
                     }
                 });
@@ -113,6 +111,9 @@ pub fn run() {
             commands::chat::load_chat_history_including,
             commands::chat::search_messages,
             commands::chat::send_message,
+            commands::skills::skill_command,
+            commands::skills::skill_decision,
+            commands::chat::cancel_chat_generation,
             commands::read_turn::resume_read_turn,
             commands::chat::reset_chat_session,
             commands::context::set_context_enabled,
@@ -137,6 +138,7 @@ pub fn run() {
             commands::memory::deduplicate_memories,
             commands::memory::get_session_summary,
             commands::memory::clear_session_summary,
+            commands::memory::summarize_session_now,
             commands::memory::extract_memories_now,
             commands::provider::get_provider_settings,
             commands::provider::list_local_ollama_models,

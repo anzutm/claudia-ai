@@ -16,6 +16,7 @@ export interface MemoryModalActions {
   onDeduplicate: () => Promise<number>;
   onGetSummary: () => Promise<SessionSummaryInfo>;
   onClearSummary: () => Promise<SessionSummaryInfo>;
+  onSummarizeNow: () => Promise<boolean>;
   onExtractNow: () => Promise<number>;
 }
 
@@ -109,7 +110,15 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   resetSummaryBtn.className = "pill-btn pill-btn-danger pill-btn-xs";
   resetSummaryBtn.textContent = "Reset Summary";
 
-  summaryHead.append(summaryTitle, summaryMeta, resetSummaryBtn);
+  const summarizeBtn = document.createElement("button");
+  summarizeBtn.type = "button";
+  summarizeBtn.className = "pill-btn pill-btn-xs";
+  summarizeBtn.textContent = "Summarize Now";
+
+  const summaryActions = document.createElement("div");
+  summaryActions.className = "summary-card-actions";
+  summaryActions.append(summarizeBtn, resetSummaryBtn);
+  summaryHead.append(summaryTitle, summaryMeta, summaryActions);
 
   const summaryText = document.createElement("p");
   summaryText.className = "summary-card-body";
@@ -211,7 +220,7 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
     const clean = info.summary?.trim() ?? "";
     if (!clean) {
       summaryText.textContent =
-        "No older conversation summary yet. Summaries are generated automatically once chat exceeds the active window.";
+        "No conversation summary yet. Use Summarize Now to summarize older messages.";
       summaryText.classList.add("is-empty");
       summaryMeta.textContent = "";
       resetSummaryBtn.disabled = true;
@@ -416,6 +425,20 @@ export function createMemoryModal(actions: MemoryModalActions): MemoryModalContr
   closeBtn.addEventListener("click", close);
   bindModalDismissal(backdrop, close);
   filterInput.addEventListener("input", renderList);
+
+  summarizeBtn.addEventListener("click", async () => {
+    summarizeBtn.disabled = true;
+    setFeedback("Summarizing older messages…");
+    try {
+      const updated = await actions.onSummarizeNow();
+      await refreshSummary();
+      setFeedback(updated ? "Summary updated." : "No older messages to summarize.");
+    } catch (err: unknown) {
+      setFeedback(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      summarizeBtn.disabled = false;
+    }
+  });
 
   resetSummaryBtn.addEventListener("click", () => {
     resetSummaryBtn.disabled = true;

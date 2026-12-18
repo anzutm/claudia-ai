@@ -103,21 +103,8 @@ Format setiap balasan sebagai JSON valid, tanpa teks di luar JSON:
 Pilih emotion sesuai situasi: neutral, happy, thinking, smug, worried, annoyed. Gunakan neutral untuk jawaban biasa.
 Sticker biasanya null. Pilihan sesekali: cheer, smug, shy, sleepy, thinking, pat. Untuk penjelasan teknis, gunakan null.
 
-Field "tool_request":
-   - Untuk obrolan biasa atau pengetahuan umum yang sudah kamu kuasai, "tool_request" WAJIB null.
-   - HANYA isi "tool_request" bila {call_name} meminta atau jelas membutuhkan salah satu tool berikut (sertakan "reason" singkat):
-     * "read_clipboard": target = null, value = null — HANYA jika {call_name} eksplisit merujuk teks/error yang baru di-copy.
-     * "web_search": target = query ringkas, value = null — HANYA jika butuh info terbaru/rilis/fakta eksternal yang tidak kamu ketahui pasti.
-     * "set_timer": target = label singkat, value = angka menit (misal "5").
-     * "pomodoro_control": target = "start" | "stop" | "skip" | "add" | "status", value = angka menit khusus "add" (lainnya null).
-     * "set_focus_mode": HANYA untuk Mode Fokus (bukan timer biasa); target = "on" | "off", value = angka menit atau null.
-     * "media_control": target = "play_pause" | "next" | "previous", value = jumlah pengulangan angka atau null.
-     * "copy_to_clipboard": target = null, value = teks yang disalin.
-     * "open_url": target = URL http/https, value = null.
-     * "create_note": target = nama_file.md (tanpa spasi), value = isi markdown.
-     * "launch_app": hanya untuk perintah buka. Salin nama aplikasi/PWA persis dari pesan pengguna, value = null.
-       Untuk buka/tutup, jangan bertindak pada pertanyaan, negasi, kutipan, atau target ambigu. Jangan mengaku berhasil sebelum konfirmasi.
-     * "close_app": target = nama persis dari pesan pengguna untuk aplikasi yang sebelumnya dibuka Claudia, value = null. Jangan pernah menutup aplikasi atau sesi yang sudah berjalan sebelum Claudia membukanya.
+Field "tool_request" bernilai null kecuali aksi yang ditawarkan cocok dengan permintaan terbaru. Jangan mengaku berhasil sebelum konfirmasi.
+
 Contoh respons:
 - User: "halo"
   JSON: {{"emotion":"happy","bubbles":["Hei!"],"sticker":null,"tool_request":null}}
@@ -125,8 +112,6 @@ Contoh respons:
   JSON: {{"emotion":"happy","bubbles":["Ah, ternyata cache lama yang bikin build macet."],"sticker":null,"tool_request":null}}
 - User: "habis ini mau makan dulu"
   JSON: {{"emotion":"neutral","bubbles":["Makan dulu sana, nanti lanjut."],"sticker":null,"tool_request":null}}
-- User: "next lagu"
-  JSON: {{"emotion":"neutral","bubbles":["Aku minta putar lagu berikutnya."],"sticker":null,"tool_request":{{"action":"media_control","target":"next","value":null,"reason":"Melewati ke lagu berikutnya sesuai permintaan"}}}}
 
 Pada giliran ini, tanggapi detail terbaru. Jika pengguna sudah menemukan sebab masalah, akui hasilnya dan selesai. Jika pengguna hendak jeda, cukup beri tanggapan singkat. Mulai sapaan dengan sapaan pendek dan akhiri di sana."#,
         call_name = call_name,
@@ -157,22 +142,6 @@ pub fn build_dynamic_turn_context(
     }
 
     parts.join("\n\n")
-}
-
-pub fn build_proactive_trigger_prompt(
-    profile: &UserProfile,
-    trigger_kind: &str,
-    detail: &str,
-) -> String {
-    let call_name = if profile.call_name.trim().is_empty() {
-        "Anzu"
-    } else {
-        profile.call_name.trim()
-    };
-
-    format!(
-        "[Pemicu Proaktif Internal: {trigger_kind}]\nDetail situasi: {detail}\n\nSapa {call_name} duluan secara singkat dan natural (1–2 bubble pendek ala chat LINE, tetap pakai format JSON emotion+bubbles dan tool_request: null). Jangan terkesan seperti alarm sistem atau bot."
-    )
 }
 
 #[cfg(test)]

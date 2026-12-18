@@ -68,10 +68,12 @@ pub async fn list_local_ollama_models(
 
 #[tauri::command]
 pub async fn update_provider_settings(
+    skills: State<'_, super::skills::Reviews>,
     payload: UpdateProviderRequest,
     config_state: State<'_, ConfigState>,
     ollama_manager: State<'_, OllamaProcessManager>,
 ) -> Result<ProviderSettingsPayload, String> {
+    let _turn = super::chat::CHAT_TURN.lock().await;
     let provider = payload.active_provider.trim().to_ascii_lowercase();
     if provider != "gemini" && provider != "openai_compat" {
         return Err(format!("Unknown provider '{}'.", provider));
@@ -103,15 +105,20 @@ pub async fn update_provider_settings(
         if !gemini_model.is_empty() {
             cfg.llm.model = gemini_model.clone();
         }
-        cfg.openai_compat.base_url = openai_base_url.clone();
-        if !openai_model.is_empty() {
+        if cfg.openai_compat.base_url != openai_base_url {
+            cfg.openai_compat.local_profile = None;
+            cfg.openai_compat.base_url = openai_base_url.clone();
+        }
+        if !openai_model.is_empty() && cfg.openai_compat.model != openai_model {
+            cfg.openai_compat.local_profile = None;
             cfg.openai_compat.model = openai_model.clone();
         }
         Ok(())
     })?;
 
+    skills.clear()?;
     if provider == "openai_compat" && is_local_ollama_url(&openai_base_url) {
-        ollama_manager.ensure_running(&openai_base_url).await?;
+        ollama_manager.ensure_running(&openai_base_url, updated.openai_compat.local_context_tokens()).await?;
     } else {
         ollama_manager.stop().await;
     }

@@ -230,21 +230,19 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
   let installedOllamaModels: LocalOllamaModel[] = [];
 
   const renderOllamaModelOptions = (preferredModel?: string) => {
-    const previousSelection = preferredModel?.trim() || ollamaModelSelect.value.trim();
+    const previousSelection = preferredModel?.trim() ?? ollamaModelSelect.value.trim();
     ollamaModelSelect.innerHTML = "";
 
-    if (installedOllamaModels.length === 0) {
-      const emptyOpt = document.createElement("option");
-      emptyOpt.value = "";
-      emptyOpt.textContent = "No Ollama models installed";
-      ollamaModelSelect.append(emptyOpt);
-      ollamaModelSelect.disabled = true;
-      ollamaPickerStatus.textContent =
-        "No models found. Run `ollama pull <model>` and click refresh.";
-      return;
+    const matched = installedOllamaModels.some((model) => model.name === previousSelection);
+    if (!matched) {
+      const placeholder = document.createElement("option");
+      placeholder.value = previousSelection;
+      placeholder.textContent = previousSelection
+        ? `${previousSelection} (not found)`
+        : "Select a model";
+      ollamaModelSelect.append(placeholder);
     }
-
-    ollamaModelSelect.disabled = false;
+    ollamaModelSelect.disabled = installedOllamaModels.length === 0;
     for (const model of installedOllamaModels) {
       const opt = document.createElement("option");
       opt.value = model.name;
@@ -252,14 +250,10 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       ollamaModelSelect.append(opt);
     }
 
-    const matched = installedOllamaModels.some((m) => m.name === previousSelection);
-    if (matched) {
-      ollamaModelSelect.value = previousSelection;
-      ollamaPickerStatus.textContent = `${installedOllamaModels.length} local model(s) detected.`;
-    } else {
-      ollamaModelSelect.value = installedOllamaModels[0].name;
-      ollamaPickerStatus.textContent = `${installedOllamaModels.length} local model(s) detected (auto-selected ${installedOllamaModels[0].name}).`;
-    }
+    ollamaModelSelect.value = previousSelection;
+    ollamaPickerStatus.textContent = previousSelection && !matched
+      ? "The configured model was not found. Select a replacement to change it."
+      : `${installedOllamaModels.length} local model(s) detected.`;
   };
 
   const syncOpenAiModelMode = () => {
@@ -272,15 +266,15 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       : "Model Name (Remote / Custom):";
   };
 
-  const loadLocalOllamaModels = async (preferredModel?: string) => {
+  const loadLocalOllamaModels = async () => {
     refreshOllamaBtn.disabled = true;
     ollamaPickerStatus.textContent = "Scanning local Ollama models…";
     try {
       installedOllamaModels = await actions.onListOllamaModels();
-      renderOllamaModelOptions(preferredModel);
+      renderOllamaModelOptions();
     } catch (err: unknown) {
       installedOllamaModels = [];
-      renderOllamaModelOptions(preferredModel);
+      renderOllamaModelOptions();
       const msg = err instanceof Error ? err.message : String(err);
       ollamaPickerStatus.textContent = `Failed to scan local models: ${msg}`;
     } finally {
@@ -390,7 +384,8 @@ export function createProviderModal(actions: ProviderModalActions): ProviderModa
       openaiKeyInput.value = "";
       clearOpenaiKey = false;
       syncOpenAiModelMode();
-      void loadLocalOllamaModels(settings.openai_model);
+      renderOllamaModelOptions(settings.openai_model);
+      void loadLocalOllamaModels();
 
       updateGeminiKeyStatus(settings.gemini_key_status);
 

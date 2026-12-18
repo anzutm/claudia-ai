@@ -5,6 +5,7 @@ use std::{
 };
 
 const MANUAL: &str = "I can't verify a single window I opened. Please close it manually.";
+pub(super) const UNVERIFIED_LAUNCH: &str = "Unable to verify the launch request.";
 const UNKNOWN: &str =
     "I couldn't verify the close request. Please check the window before trying again.";
 
@@ -43,9 +44,15 @@ fn start_time(pid: u32) -> Option<u64> {
 
 // Use GIO's launch notification, not a scan for newly appeared processes.
 // D-Bus activation and launchers that hand off to another PID remain unowned.
-fn launch(path: &Path) -> Result<Option<(u32, u64)>, String> {
+fn launch(path: &Path, fingerprint: Option<&str>) -> Result<Option<(u32, u64)>, String> {
     let info = gio_unix::DesktopAppInfo::from_filename(path)
         .ok_or("The desktop launcher is no longer available.")?;
+    // GIO has loaded the entry. Recheck after waiting for the launch lock.
+    if let Some(expected) = fingerprint
+        && super::app_index::launcher_fingerprint(path)? != expected
+    {
+        return Err("Launcher changed. Check the app and teach the skill again.".into());
+    }
     let context = gio::AppLaunchContext::new();
     let ids = Rc::new(RefCell::new(Vec::new()));
     let launched = ids.clone();
@@ -113,14 +120,15 @@ impl LaunchedApps {
         name: String,
         path: std::path::PathBuf,
         exe: String,
+        fingerprint: Option<String>,
     ) -> Result<String, String> {
         // Invalidate any earlier approval even when the new launch is handed off.
         let _operation = self.operation.lock().await;
         let previous = self.entries.lock().map_err(|_| MANUAL)?.remove(&id);
         let ambiguous = previous.is_some_and(|w| start_time(w.pid) == Some(w.started));
-        let process = tauri::async_runtime::spawn_blocking(move || launch(&path))
+        let process = tauri::async_runtime::spawn_blocking(move || launch(&path, fingerprint.as_deref()))
             .await
-            .map_err(|_| "Unable to verify the launch request.")??;
+            .map_err(|_| UNVERIFIED_LAUNCH)??;
         if !ambiguous
             && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
             && let Some((pid, started)) = process

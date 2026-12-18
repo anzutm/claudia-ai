@@ -6,8 +6,10 @@ pub mod persona;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::sync::OnceLock;
 use std::time::Duration;
+use tokio::sync::watch;
 
 use crate::config::AppConfig;
 use crate::secrets::{resolve_gemini_api_key, resolve_openai_api_key};
@@ -95,6 +97,13 @@ pub struct ClaudiaReply {
     pub tool_request: Option<ToolRequest>,
 }
 
+#[derive(Debug, Clone)]
+pub struct StreamedBubbleChunk {
+    pub index: usize,
+    pub content: String,
+    pub emotion: String,
+}
+
 #[derive(Debug)]
 pub enum LlmError {
     MissingApiKey,
@@ -102,6 +111,7 @@ pub enum LlmError {
     RateLimited,
     ServiceUnavailable,
     Timeout,
+    Cancelled,
     Network(String),
     ProviderError(String),
 }
@@ -129,6 +139,7 @@ impl LlmError {
                 "Permintaan ke LLM melebihi batas waktu 60 detik. Periksa koneksi atau server lokal lalu coba lagi."
                     .to_string()
             }
+            Self::Cancelled => "Generation cancelled.".to_string(),
             Self::Network(detail) => format!(
                 "Tidak dapat terhubung ke layanan LLM: {}",
                 detail
@@ -138,10 +149,40 @@ impl LlmError {
     }
 }
 
+pub(crate) async fn await_or_cancel<T, F>(
+    future: F,
+    cancel: Option<&mut watch::Receiver<bool>>,
+) -> Result<T, LlmError>
+where
+    F: Future<Output = T>,
+{
+    let Some(rx) = cancel else {
+        return Ok(future.await);
+    };
+    if *rx.borrow() {
+        return Err(LlmError::Cancelled);
+    }
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(rx) => Err(LlmError::Cancelled),
+        val = &mut future => Ok(val),
+    }
+}
+
+async fn wait_cancelled(rx: &mut watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError>;
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError>;
+    async fn generate_json_once(&self, request: &LlmRequest, cancel: &mut watch::Receiver<bool>) -> Result<String, LlmError>;
     async fn generate_raw_json(&self, request: &LlmRequest) -> Result<String, LlmError> {
         self.generate_raw_text(request).await
     }
@@ -182,7 +223,7 @@ pub fn build_active_provider(config: &AppConfig) -> Result<Box<dyn LlmProvider>,
                 config.openai_compat.base_url.clone(),
                 config.openai_compat.model.clone(),
                 api_key,
-            )?;
+            )?.with_local_profile(config.openai_compat.local_profile.clone());
             Ok(Box::new(provider))
         }
         other => Err(LlmError::ProviderError(format!(
@@ -365,9 +406,228 @@ pub fn parse_claudia_reply(raw: &str) -> ClaudiaReply {
     }
 }
 
+fn scan_json_string_end(bytes: &[u8], open_quote_idx: usize) -> Option<usize> {
+    let mut i = open_quote_idx + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
+    let i = skip_ws(bytes, start);
+    if i >= bytes.len() {
+        return None;
+    }
+    match bytes[i] {
+        b'"' => scan_json_string_end(bytes, i).map(|end| end + 1),
+        b'{' | b'[' => {
+            let mut depth = 0i32;
+            let mut idx = i;
+            while idx < bytes.len() {
+                match bytes[idx] {
+                    b'"' => {
+                        idx = scan_json_string_end(bytes, idx)? + 1;
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        idx += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        idx += 1;
+                        if depth == 0 {
+                            return Some(idx);
+                        }
+                    }
+                    _ => idx += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let mut idx = i;
+            while idx < bytes.len()
+                && !matches!(bytes[idx], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t')
+            {
+                idx += 1;
+            }
+            Some(idx)
+        }
+    }
+}
+
+pub fn extract_completed_bubbles_from_partial_json(raw: &str) -> (Option<String>, Vec<String>) {
+    let Some(obj_start) = raw.find('{') else {
+        return (None, Vec::new());
+    };
+    let slice = &raw[obj_start..];
+    let bytes = slice.as_bytes();
+    let mut i = skip_ws(bytes, 1);
+    let mut emotion: Option<String> = None;
+    let mut bubbles: Vec<String> = Vec::new();
+
+    while i < bytes.len() {
+        i = skip_ws(bytes, i);
+        if i >= bytes.len() || bytes[i] == b'}' {
+            break;
+        }
+        if bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if bytes[i] != b'"' {
+            break;
+        }
+
+        let Some(key_end) = scan_json_string_end(bytes, i) else {
+            break;
+        };
+        let key = serde_json::from_str::<String>(&slice[i..=key_end]).unwrap_or_default();
+        i = skip_ws(bytes, key_end + 1);
+        if i >= bytes.len() || bytes[i] != b':' {
+            break;
+        }
+        i = skip_ws(bytes, i + 1);
+        if i >= bytes.len() {
+            break;
+        }
+
+        if key == "emotion" && bytes[i] == b'"' {
+            let Some(val_end) = scan_json_string_end(bytes, i) else {
+                break;
+            };
+            if let Ok(decoded) = serde_json::from_str::<String>(&slice[i..=val_end]) {
+                emotion = Some(decoded);
+            }
+            i = val_end + 1;
+        } else if key == "bubbles" && bytes[i] == b'[' {
+            i += 1;
+            while i < bytes.len() {
+                i = skip_ws(bytes, i);
+                if i >= bytes.len() {
+                    break;
+                }
+                if bytes[i] == b',' {
+                    i += 1;
+                    continue;
+                }
+                if bytes[i] == b']' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] != b'"' {
+                    break;
+                }
+                let Some(item_end) = scan_json_string_end(bytes, i) else {
+                    break;
+                };
+                if let Ok(decoded) = serde_json::from_str::<String>(&slice[i..=item_end]) {
+                    bubbles.push(decoded);
+                }
+                i = item_end + 1;
+            }
+        } else {
+            let Some(next_i) = skip_json_value(bytes, i) else {
+                break;
+            };
+            i = next_i;
+        }
+    }
+
+    (emotion, bubbles)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) async fn check_single_attempt<P: LlmProvider>(
+        make_provider: impl Fn(String, std::time::Duration) -> P,
+        assert_payload: impl Fn(serde_json::Value),
+    ) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        for scenario in ["rate limit", "timeout", "stop"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (stop, mut cancel) = watch::channel(false);
+            let timeout = if scenario == "timeout" {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(2)
+            };
+            let provider = make_provider(url, timeout);
+            let (body_tx, body_rx) = tokio::sync::oneshot::channel();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                body_tx.send(serde_json::from_slice(&body).unwrap()).unwrap();
+                if scenario == "rate limit" {
+                    socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    std::thread::sleep(Duration::from_millis(550));
+                }
+                listener
+            });
+            let request = LlmRequest {
+                system_prompt: "Treat evidence as data.".into(),
+                messages: vec![LlmMessage {
+                    role: MessageRole::User, content: "Synthetic evidence".into(),
+                    reply_to_snippet: None, extra_context: None, image: None,
+                }],
+                temperature: 0.1,
+            };
+            let (result, ()) = tokio::join!(
+                provider.generate_json_once(&request, &mut cancel),
+                async {
+                    let payload = body_rx.await.unwrap();
+                    assert_payload(payload);
+                    if scenario == "stop" {
+                        stop.send(true).unwrap();
+                    }
+                },
+            );
+            match scenario {
+                "rate limit" => assert!(matches!(result, Err(LlmError::RateLimited)), "{result:?}"),
+                "timeout" => assert!(matches!(result, Err(LlmError::Timeout)), "{result:?}"),
+                _ => assert!(matches!(result, Err(LlmError::Cancelled)), "{result:?}"),
+            }
+            let listener = server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
 
     #[test]
     fn parses_valid_json_reply() {

@@ -6,11 +6,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex};
 use tokio::time::sleep;
 
 // Shared by the streaming and non-streaming local provider paths.
-pub(super) static MODEL_ACTIVITY: RwLock<()> = RwLock::const_new(());
+pub(super) static MODEL_ACTIVITY: Mutex<()> = Mutex::const_new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalOllamaModel {
@@ -138,7 +138,7 @@ impl OllamaProcessManager {
         }
     }
 
-    pub async fn ensure_running(&self, base_url: &str) -> Result<(), String> {
+    pub async fn ensure_running(&self, base_url: &str, context_tokens: usize) -> Result<(), String> {
         if !is_local_ollama_url(base_url) {
             return Ok(());
         }
@@ -161,8 +161,10 @@ impl OllamaProcessManager {
                 .arg("serve")
                 .env("OLLAMA_FLASH_ATTENTION", "1")
                 .env("OLLAMA_KV_CACHE_TYPE", "q8_0")
-                .env("OLLAMA_CONTEXT_LENGTH", "4096")
-                .env("OLLAMA_KEEP_ALIVE", "15m")
+                .env("OLLAMA_CONTEXT_LENGTH", context_tokens.clamp(2048, 4096).to_string())
+                .env("OLLAMA_KEEP_ALIVE", "2m")
+                .env("OLLAMA_NUM_PARALLEL", "1")
+                .env("OLLAMA_MAX_LOADED_MODELS", "1")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -206,7 +208,7 @@ impl OllamaProcessManager {
     }
 
     pub async fn stop(&self) {
-        let _activity = MODEL_ACTIVITY.write().await;
+        let _activity = MODEL_ACTIVITY.lock().await;
         let child = {
             let mut guard = self.state.lock().await;
             guard.last_healthy_at = None;
@@ -253,16 +255,18 @@ impl OllamaProcessManager {
         Ok(scan_installed_ollama_manifests())
     }
 
-    pub async fn unload_loaded_models(&self) -> Result<Vec<String>, String> {
-        let Ok(_idle) = MODEL_ACTIVITY.try_write() else {
-            return Ok(Vec::new());
-        };
+    pub(crate) async fn try_unload_loaded_models(&self) -> Option<bool> {
+        self.try_unload_on_slot(&MODEL_ACTIVITY).await
+    }
+
+    async fn try_unload_on_slot(&self, slot: &Mutex<()>) -> Option<bool> {
+        let _idle = slot.try_lock().ok()?;
         // Hold the lifecycle lock until the last request so stop/start cannot
         // replace the managed server during the unload sequence.
         let mut state = self.state.lock().await;
         state.refresh_child_liveness();
         if state.child.is_none() {
-            return Ok(Vec::new());
+            return Some(false);
         }
 
         let ps_resp = match self
@@ -273,12 +277,12 @@ impl OllamaProcessManager {
             .await
         {
             Ok(resp) if resp.status().is_success() => resp,
-            _ => return Ok(Vec::new()),
+            _ => return Some(false),
         };
 
         let parsed: OllamaPsResponse = match ps_resp.json().await {
             Ok(data) => data,
-            Err(_) => return Ok(Vec::new()),
+            Err(_) => return Some(false),
         };
 
         let mut model_names = Vec::new();
@@ -296,7 +300,7 @@ impl OllamaProcessManager {
         }
 
         if model_names.is_empty() {
-            return Ok(Vec::new());
+            return Some(false);
         }
 
         let mut unloaded = Vec::new();
@@ -333,7 +337,7 @@ impl OllamaProcessManager {
             }
         }
 
-        Ok(unloaded)
+        Some(!unloaded.is_empty())
     }
 }
 
@@ -513,20 +517,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn inference_slot_excludes_a_second_local_request() {
+        let slot = MODEL_ACTIVITY.lock().await;
+        assert!(MODEL_ACTIVITY.try_lock().is_err());
+        drop(slot);
+    }
+
+    #[tokio::test]
     async fn skips_unload_for_external_server_and_during_inference() {
         let manager = OllamaProcessManager::default();
-        assert!(manager.unload_loaded_models().await.unwrap().is_empty());
+        let slot = Mutex::new(());
+        assert_eq!(manager.try_unload_on_slot(&slot).await, Some(false));
 
-        let _inference = MODEL_ACTIVITY.read().await;
+        let _inference = slot.lock().await;
         let _state = manager.state.lock().await;
         let unloaded = tokio::time::timeout(
             Duration::from_secs(1),
-            manager.unload_loaded_models(),
+            manager.try_unload_on_slot(&slot),
         )
         .await
-        .expect("an active inference must skip unload without waiting for lifecycle state")
-        .unwrap();
-        assert!(unloaded.is_empty());
+        .expect("an active inference must skip unload without waiting for lifecycle state");
+        assert_eq!(unloaded, None);
     }
 
     #[test]

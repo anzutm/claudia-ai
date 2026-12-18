@@ -2,6 +2,7 @@ import { createPortrait, icon } from "./components/ambang";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  cancelChatGeneration,
   getConfig,
   getOverlayState,
   openMainFromPeek,
@@ -32,6 +33,7 @@ async function initPeek(): Promise<void> {
   let currentEmotion = "neutral";
   let isBusy = false;
   let activeStreamId: string | null = null;
+  let cancelledStreamId: string | null = null;
   let isHovered = false;
   let dismissTimerId: number | null = null;
   let pendingDismissMs = 10_000;
@@ -119,12 +121,35 @@ async function initPeek(): Promise<void> {
   askView.append(askRow, askStatus);
   panel.append(head, bubbleView, askView);
 
+  const syncAskButton = () => {
+    if (isBusy) {
+      sendBtn.classList.add("is-stop");
+      sendBtn.innerHTML = icon("stop");
+      sendBtn.title = "Stop generation";
+      sendBtn.setAttribute("aria-label", "Stop generation");
+      sendBtn.disabled = false;
+    } else {
+      sendBtn.classList.remove("is-stop");
+      sendBtn.innerHTML = icon("send");
+      sendBtn.title = "Send question";
+      sendBtn.setAttribute("aria-label", "Send question");
+      sendBtn.disabled = !askInput.value.trim();
+    }
+  };
+
+  const cancelActiveAsk = () => {
+    if (!isBusy || !activeStreamId) return;
+    cancelledStreamId = activeStreamId;
+    askStatus.textContent = "Stopping…";
+    void cancelChatGeneration(activeStreamId).catch(() => {});
+  };
+
   const avatarBtn = document.createElement("button");
   avatarBtn.type = "button";
   avatarBtn.setAttribute("aria-label", "Quick Ask · Drag to move");
   const setPortrait = createPortrait(avatarBtn);
   askInput.addEventListener("input", () => {
-    sendBtn.disabled = isBusy || !askInput.value.trim();
+    syncAskButton();
     avatarBtn.classList.toggle("attentive", !!askInput.value);
   });
   root.append(panel, avatarBtn);
@@ -182,6 +207,9 @@ async function initPeek(): Promise<void> {
 
   const enterIdle = async (alreadyResized = false) => {
     clearDismissTimer();
+    if (isBusy && activeStreamId) {
+      cancelActiveAsk();
+    }
     if (uiMode === "idle" && panel.classList.contains("is-hidden")) return;
     const seq = ++transitionSeq;
     uiMode = "idle";
@@ -359,10 +387,11 @@ async function initPeek(): Promise<void> {
 
     sfx.unlock();
     isBusy = true;
+    cancelledStreamId = null;
     void setPortrait("thinking");
     avatarBtn.classList.remove("attentive");
     askInput.disabled = true;
-    sendBtn.disabled = true;
+    syncAskButton();
     askView.classList.add("waiting");
     askStatus.removeAttribute("title");
     askStatus.textContent = "Claudia is typing…";
@@ -378,6 +407,7 @@ async function initPeek(): Promise<void> {
         source: "peek",
       });
       activeStreamId = null;
+      cancelledStreamId = null;
       askInput.value = "";
       if (uiMode !== "quick_ask") return;
 
@@ -411,8 +441,15 @@ async function initPeek(): Promise<void> {
 
       await showBubble(replyText, response.emotion, 14, note, true, false, quickChips, text);
     } catch (err: unknown) {
+      const wasCancelled = cancelledStreamId === streamId;
+      cancelledStreamId = null;
       activeStreamId = null;
       if (uiMode !== "quick_ask") return;
+      if (wasCancelled) {
+        void setPortrait(currentEmotion);
+        askStatus.classList.add("is-hidden");
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       void setPortrait("worried");
       askStatus.textContent = msg;
@@ -423,7 +460,7 @@ async function initPeek(): Promise<void> {
       askView.classList.remove("waiting");
       isBusy = false;
       askInput.disabled = false;
-      sendBtn.disabled = !askInput.value.trim();
+      syncAskButton();
     }
   };
 
@@ -496,7 +533,11 @@ async function initPeek(): Promise<void> {
     void enterIdle();
   });
   sendBtn.addEventListener("click", () => {
-    void submitQuickAsk();
+    if (isBusy) {
+      cancelActiveAsk();
+    } else {
+      void submitQuickAsk();
+    }
   });
   askInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {

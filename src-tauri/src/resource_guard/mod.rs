@@ -2,7 +2,7 @@ pub mod detector;
 pub mod state_machine;
 
 use serde::Serialize;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,6 +38,7 @@ struct GuardInner {
 pub struct ResourceGuardState {
     inner: RwLock<GuardInner>,
     hyprctl_available: AtomicBool,
+    unload_deferred: AtomicBool,
 }
 
 impl Default for ResourceGuardState {
@@ -45,6 +46,7 @@ impl Default for ResourceGuardState {
         Self {
             inner: RwLock::new(GuardInner::default()),
             hyprctl_available: AtomicBool::new(true),
+            unload_deferred: AtomicBool::new(false),
         }
     }
 }
@@ -182,22 +184,35 @@ impl ResourceGuardState {
     }
 }
 
+pub(crate) async fn retry_deferred_unload(app: &AppHandle) -> Option<ResourceGuardSnapshot> {
+    let state = app.try_state::<ResourceGuardState>()?;
+    if !state.is_active() || !state.unload_deferred.swap(false, Ordering::Relaxed) {
+        return None;
+    }
+    let manager = app.try_state::<OllamaProcessManager>()?;
+    match manager.try_unload_loaded_models().await {
+        Some(true) if state.is_active() => {
+            let snapshot = state.mark_vram_unloaded(true);
+            Some(snapshot)
+        }
+        None if state.is_active() => {
+            state.unload_deferred.store(true, Ordering::Relaxed);
+            None
+        }
+        _ => None,
+    }
+}
+
 pub async fn apply_guard_transition_effects(
     app: &AppHandle,
     cfg: &ResourceGuardConfig,
     mut snapshot: ResourceGuardSnapshot,
     entered: bool,
 ) -> ResourceGuardSnapshot {
-    if entered
-        && cfg.unload_ollama_vram
-        && let Some(ollama_mgr) = app.try_state::<OllamaProcessManager>()
-        && let Ok(unloaded_models) = ollama_mgr.unload_loaded_models().await
-        && !unloaded_models.is_empty()
-    {
-        if let Some(guard_state) = app.try_state::<ResourceGuardState>() {
-            snapshot = guard_state.mark_vram_unloaded(true);
-        } else {
-            snapshot.vram_unloaded = true;
+    if let Some(state) = app.try_state::<ResourceGuardState>() {
+        state.unload_deferred.store(entered && cfg.unload_ollama_vram, Ordering::Relaxed);
+        if let Some(updated) = retry_deferred_unload(app).await {
+            snapshot = updated;
         }
     }
 

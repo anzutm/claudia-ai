@@ -407,18 +407,16 @@ pub fn save_session_summary(
     conn: &Connection,
     session_id: &str,
     summary: &str,
-    summarized_until_rowid: i64,
-) -> Result<SessionSummaryInfo, String> {
-    let now = now_epoch_ms();
-    conn.execute(
+    prior_cursor: i64,
+    next_cursor: i64,
+) -> Result<bool, String> {
+    let affected = conn.execute(
         "UPDATE sessions
          SET summary = ?1, summarized_until_rowid = ?2, summary_updated_at = ?3
-         WHERE id = ?4",
-        params![summary, summarized_until_rowid, now, session_id],
-    )
-    .map_err(|err| format!("Failed to save session summary: {}", err))?;
-
-    get_session_summary(conn, session_id)
+         WHERE id = ?4 AND summarized_until_rowid = ?5 AND ?2 > ?5",
+        params![summary, next_cursor, now_epoch_ms(), session_id, prior_cursor],
+    ).map_err(|err| format!("Failed to save session summary: {err}"))?;
+    Ok(affected == 1)
 }
 
 pub fn clear_session_summary_by_id(
@@ -481,7 +479,7 @@ pub fn load_unsummarized_overflow_messages(
              WHERE session_id = ?1
                AND rowid < ?2
                AND rowid > ?3
-             ORDER BY rowid ASC",
+             ORDER BY rowid ASC LIMIT 28",
         )
         .map_err(|err| format!("Failed to prepare overflow messages query: {}", err))?;
 
@@ -995,6 +993,26 @@ mod tests {
     }
 
     #[test]
+    fn summary_backlog_starts_at_the_oldest_uncovered_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let session = create_session(&conn, "Backlog").unwrap();
+        for index in 1..=41 {
+            insert_message(&conn, &session.id, "user", None, &index.to_string(), None, None, None, false, None).unwrap();
+        }
+        let (rows, cursor) = load_unsummarized_overflow_messages(&conn, &session.id, 1).unwrap();
+        assert_eq!(rows.len(), 28);
+        assert_eq!(rows.first().unwrap().content, "1");
+        assert_eq!(rows.last().unwrap().content, "28");
+        assert_eq!(rows.last().unwrap().rowid, cursor);
+        assert!(save_session_summary(&conn, &session.id, "first batch", 0, cursor).unwrap());
+        assert!(!save_session_summary(&conn, &session.id, "stale batch", 0, cursor + 1).unwrap());
+        let (remaining, _) = load_unsummarized_overflow_messages(&conn, &session.id, 1).unwrap();
+        assert_eq!(remaining.len(), 12);
+        assert_eq!(remaining.first().unwrap().content, "29");
+    }
+
+    #[test]
     fn tracks_overflow_by_rowid_even_when_timestamps_match() {
         let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
         run_migrations(&conn).expect("migrations");
@@ -1025,9 +1043,8 @@ mod tests {
         assert_eq!(overflow[0].content, "Satu");
         assert_eq!(overflow[2].content, "Tiga");
 
-        let saved = save_session_summary(&conn, &s1.id, "Ringkasan awal", max_rowid)
-            .expect("save summary");
-        assert_eq!(saved.summarized_until_rowid, max_rowid);
+        assert!(save_session_summary(&conn, &s1.id, "Ringkasan awal", 0, max_rowid).unwrap());
+        assert_eq!(get_session_summary(&conn, &s1.id).unwrap().summarized_until_rowid, max_rowid);
 
         let (overflow_after, _) =
             load_unsummarized_overflow_messages(&conn, &s1.id, 2).expect("after summary");

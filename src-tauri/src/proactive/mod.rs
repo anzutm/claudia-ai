@@ -12,12 +12,11 @@ use crate::config::ConfigState;
 use crate::context::collect_proactive_context;
 use crate::db::queries::{
     get_active_session, get_last_message_timestamp, insert_assistant_bubbles_batch,
-    load_recent_messages, MessageRecord,
+    MessageRecord,
 };
 use crate::db::DbState;
 use crate::focus::{emit_focus_changed, FocusState};
-use crate::llm::persona::{build_claudia_system_prompt, build_proactive_trigger_prompt};
-use crate::llm::{build_active_provider, Emotion, LlmMessage, LlmRequest, MessageRole};
+use crate::llm::Emotion;
 use crate::overlay::{
     dispatch_peek_bubble, emit_emotion_changed, OverlayState, PeekActionChip, PeekBubbleEvent,
 };
@@ -91,7 +90,6 @@ fn local_fallback_proactive(kind: TriggerKind, profile: &UserProfile) -> (Emotio
 pub async fn dispatch_proactive_trigger(
     app: &AppHandle,
     kind: TriggerKind,
-    detail: String,
 ) -> Result<ProactiveMessageEvent, String> {
     let config_state = app
         .try_state::<ConfigState>()
@@ -102,54 +100,11 @@ pub async fn dispatch_proactive_trigger(
 
     let cfg = config_state.snapshot()?;
     let desktop_notifications = cfg.proactive.desktop_notifications;
-    let temperature = cfg.llm.temperature;
     let profile = load_or_create_profile();
-
-    let (session_id, mut history_msgs) = {
-        let conn = db_state
-            .0
-            .lock()
-            .map_err(|_| "Database lock poisoned".to_string())?;
-        let session = get_active_session(&conn)?;
-        let recent = load_recent_messages(&conn, &session.id, 8)?;
-        let mapped: Vec<LlmMessage> = recent
-            .into_iter()
-            .map(|msg| LlmMessage {
-                role: if msg.role == "user" {
-                    MessageRole::User
-                } else {
-                    MessageRole::Assistant
-                },
-                content: msg.content,
-                reply_to_snippet: None,
-                extra_context: None,
-                image: None,
-            })
-            .collect();
-        (session.id, mapped)
-    };
-
-    history_msgs.push(LlmMessage {
-        role: MessageRole::User,
-        content: build_proactive_trigger_prompt(&profile, kind.as_str(), &detail),
-        reply_to_snippet: None,
-        extra_context: None,
-        image: None,
-    });
-
-    let (emotion, bubbles) = match build_active_provider(&cfg) {
-        Ok(provider) => {
-            let req = LlmRequest {
-                system_prompt: build_claudia_system_prompt(&profile),
-                messages: history_msgs,
-                temperature,
-            };
-            match provider.generate(&req).await {
-                Ok(reply) => (reply.emotion, reply.bubbles),
-                Err(_) => local_fallback_proactive(kind, &profile),
-            }
-        }
-        Err(_) => local_fallback_proactive(kind, &profile),
+    let (emotion, bubbles) = local_fallback_proactive(kind, &profile);
+    let session_id = {
+        let conn = db_state.0.lock().map_err(|_| "Database lock poisoned".to_string())?;
+        get_active_session(&conn)?.id
     };
 
     let emotion_str = emotion.as_str().to_string();
@@ -231,6 +186,10 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
 
                 if let Some((snapshot, entered)) = guard_state.evaluate_tick(&guard_cfg, signal) {
                     let _ = apply_guard_transition_effects(&app, &guard_cfg, snapshot, entered).await;
+                } else if guard_cfg.unload_ollama_vram
+                    && let Some(snapshot) = crate::resource_guard::retry_deferred_unload(&app).await
+                {
+                    let _ = app.emit(crate::resource_guard::EVENT_RESOURCE_GUARD_CHANGED, snapshot);
                 }
             }
 
@@ -347,8 +306,8 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                 last_message_ms,
             };
 
-            if let Some((kind, detail)) = tracker.evaluate(&proactive_cfg, &eval_input) {
-                let _ = dispatch_proactive_trigger(&app, kind, detail).await;
+            if let Some((kind, _)) = tracker.evaluate(&proactive_cfg, &eval_input) {
+                let _ = dispatch_proactive_trigger(&app, kind).await;
             }
         }
     });

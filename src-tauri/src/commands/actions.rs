@@ -1,7 +1,7 @@
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::actions::{
-    build_live_card_hint, execute_validated_action, run_direct_media_action,
+    ApprovalContext, build_live_card_hint, execute_validated_action, run_direct_media_action,
     run_direct_timer_action, ActionExecutionResult, DirectControlStatus, PendingActionStore,
 };
 use crate::config::ConfigState;
@@ -17,13 +17,19 @@ pub async fn confirm_local_action(
     downloads: State<'_, Downloads>,
     app: AppHandle,
 ) -> Result<ActionExecutionResult, String> {
-    let validated = store.take_valid(action_id.trim())?;
+    let _turn = super::chat::CHAT_TURN.lock().await;
+    let config = config_state.snapshot()?;
+    let context = {
+        let db = app.state::<crate::db::DbState>();
+        let conn = db.0.lock().map_err(|_| "Chat database unavailable.")?;
+        ApprovalContext::capture(&crate::db::queries::get_active_session(&conn)?.id, &config)
+    };
+    let validated = store.take_valid(action_id.trim(), &context, &config.actions)?;
 
     if let ValidatedAction::DownloadYoutube(request) = validated {
         if always_allow == Some(true) {
             return Err("Video downloads require one-time confirmation.".into());
         }
-        let config = config_state.snapshot()?;
         let job_id = downloads.start(request, &config.actions, app, download_quality.unwrap_or_default())?;
         return Ok(ActionExecutionResult {
             action_id, status: "queued".into(), message: "Download queued.".into(),

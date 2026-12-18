@@ -88,7 +88,7 @@ fn gio_reports_a_direct_launch() {
         "[Desktop Entry]\nType=Application\nName=Test\nExec=/usr/bin/sleep 1\n",
     )
     .unwrap();
-    let result = launch(&path);
+    let result = launch(&path, None);
     fs::remove_file(path).unwrap();
     assert!(result.unwrap().is_some());
 }
@@ -108,7 +108,7 @@ async fn close_only_the_confirmed_test_window() {
     let path = std::env::temp_dir().join(format!("{}.desktop", uuid::Uuid::new_v4()));
     fs::write(&path, "[Desktop Entry]\nType=Application\nName=Test\nExec=/usr/bin/zenity --info --text=Target --timeout=12\n").unwrap();
     let apps = LaunchedApps::default();
-    apps.open("test".into(), "Test".into(), path.clone(), "zenity".into())
+    apps.open("test".into(), "Test".into(), path.clone(), "zenity".into(), None)
         .await
         .unwrap();
     fs::remove_file(path).unwrap();
@@ -176,7 +176,7 @@ async fn browser_handoff_cannot_claim_an_existing_window() {
     let path = temp.join("test.desktop");
     fs::write(&path, format!("[Desktop Entry]\nType=Application\nName=Chromium\nExec=/usr/lib/chromium/chromium {} about:blank\n",flags.join(" "))).unwrap();
     let apps = LaunchedApps::default();
-    apps.open("test".into(), "Chromium".into(), path, "chromium".into())
+    apps.open("test".into(), "Chromium".into(), path, "chromium".into(), None)
         .await
         .unwrap();
     assert!(apps.target("test", "chromium").await.is_err());
@@ -197,4 +197,13 @@ async fn browser_handoff_cannot_claim_an_existing_window() {
         }
     }
     fs::remove_dir_all(retired).unwrap();
+}
+
+#[test]
+fn skill_launch_rechecks_the_pin_at_gio_handoff() {
+    let path = std::env::temp_dir().join(format!("{}.desktop", uuid::Uuid::new_v4()));
+    fs::write(&path, "[Desktop Entry]\nType=Application\nName=Fixture\nExec=/usr/bin/true\n").unwrap();
+    let outcome = launch(&path, Some("stale fingerprint"));
+    fs::remove_file(path).unwrap();
+    assert!(outcome.is_err());
 }

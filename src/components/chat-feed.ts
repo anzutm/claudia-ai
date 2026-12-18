@@ -1,9 +1,12 @@
+import { renderSkill, type DecideSkill } from "./skills";
 import { icon } from "./ambang";
 import {
   runDirectMediaControl,
   runDirectTimerControl,
   type ActionExecutionResult,
   type FailedSummary,
+  type InvestigationCard,
+  type SkillCard,
   type LiveCardHint,
   type MessageRecord,
   type PendingActionPayload,
@@ -41,6 +44,8 @@ export interface ChatFeedController {
   setMessages: (messages: MessageRecord[]) => void;
   appendMessage: (message: MessageRecord, imageDataUrl?: string | null) => HTMLElement;
   appendFailedSummary: (failure: FailedSummary) => void;
+  appendSkill: (card: SkillCard, decide: DecideSkill) => void;
+  appendInvestigation: (investigation: InvestigationCard) => void;
   appendActionCard: (action: PendingActionPayload) => void;
   appendAutoActionNotice: (result: ActionExecutionResult) => void;
   appendPendingUserMessage: (
@@ -396,6 +401,84 @@ export function createChatFeed(callbacks: ChatFeedCallbacks): ChatFeedController
       item.classList.add("arrive");
       scrollToBottom(true);
       return item;
+    },
+    appendSkill(card, decide) {
+      messagesList.querySelectorAll(".skill-card").forEach(old => old.remove());
+      const scroll = () => scrollToBottom(true);
+      messagesList.append(renderSkill(card, decide, scroll));
+      scroll();
+    },
+    appendInvestigation(investigation) {
+      const card = document.createElement("div");
+      card.className = "action-card";
+      const addText = (text: string) => {
+        const line = document.createElement("p");
+        line.className = "action-card-reason";
+        line.style.whiteSpace = "pre-wrap";
+        line.style.overflowWrap = "anywhere";
+        line.textContent = text;
+        card.append(line);
+      };
+      if (investigation.phase === "finding") {
+        addText(investigation.message);
+        addText("Visible only in this chat view.");
+      } else {
+        const preview = investigation.phase === "preview" ? investigation : null;
+        if (investigation.phase === "check") {
+          addText(investigation.source === "web_search"
+            ? `Send this query to DuckDuckGo · ${investigation.target}`
+            : "Read current Lucid timer status");
+          addText(investigation.reason);
+          if (investigation.source === "web_search") {
+            addText("Decline if the query includes private information.");
+          }
+        } else if (preview) {
+          const evidence = preview.observation;
+          const time = formatEpochTime(evidence.observed_at * 1000);
+          addText(`${evidence.source === "web_search" ? "Web search" : "Lucid timer status"} · ${time}`);
+          addText(evidence.data);
+          if (evidence.clipped) addText("Observation shortened.");
+          addText(`Analyze shares the observation above and the text below with ${preview.provider}.`);
+          addText(`Question · ${preview.question}
+Earlier prediction · ${preview.prediction}`);
+        }
+        const footer = document.createElement("div");
+        footer.className = "action-card-actions";
+        const approve = document.createElement("button");
+        approve.type = "button";
+        approve.className = "pill-btn pill-btn-accent";
+        approve.textContent = preview ? "Analyze" : "Allow once";
+        const decline = document.createElement("button");
+        decline.type = "button";
+        decline.className = "pill-btn";
+        decline.textContent = preview ? "Done" : "Decline";
+        const status = document.createElement("span");
+        status.setAttribute("role", "status");
+        let settled = false;
+        const decide = async (allowed: boolean) => {
+          if (settled) return;
+          settled = true;
+          approve.disabled = true;
+          decline.disabled = true;
+          try {
+            if (allowed) {
+              await callbacks.onResumeRead(investigation.id, false);
+              status.textContent = "Request closed.";
+            } else {
+              await callbacks.onRejectAction(investigation.id);
+              card.remove();
+            }
+          } catch (error: unknown) {
+            status.textContent = error instanceof Error ? error.message : String(error);
+          }
+        };
+        approve.onclick = () => { void decide(true); };
+        decline.onclick = () => { void decide(false); };
+        footer.append(decline, approve, status);
+        card.append(footer);
+      }
+      messagesList.append(card);
+      scrollToBottom(true);
     },
     appendFailedSummary(failure) {
       const card = document.createElement("div");

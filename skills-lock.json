@@ -1,0 +1,61 @@
+{
+  "skills": {
+    "bdi-mental-states": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "9c7ca237a12f4c698e9c9277dee324c3547a64b40cdd48ff49a28541a0b1ee65",
+      "skillPath": "skills/bdi-mental-states/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "brainstorming": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "source": "obra/superpowers",
+      "sourceType": "github",
+      "computedHash": "4629ff83020929b4b2d17fe119a97f68146dc4b183f1c25294c6ed6282dd5789",
+      "skillPath": "skills/brainstorming/SKILL.md"
+    },
+    "context-optimization": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "1f6d3c6d5f5da886815505ba1c8719fd8ec2dc45557553fcb10ab318b4a0b21c",
+      "skillPath": "skills/context-optimization/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "evaluation": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github",
+      "computedHash": "76b0ff70ce60d3f03becc327fe2917f78415b8029e0adf3ba8c9ab31306993c0",
+      "skillPath": "skills/evaluation/SKILL.md"
+    },
+    "harness-engineering": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "767ab17784d9d4f29976e4b44d04b635d75a6b20180624afbcd88c01f4818b00",
+      "skillPath": "skills/harness-engineering/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "memory-systems": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "d6a785831b4fa5103c43138988f91f06af9f7694c618f51f239ebdda74119cff",
+      "skillPath": "skills/memory-systems/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "test-driven-development": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "2782702b2cf69ace085ed30d067b6f8bfd2d777ad51770fc5bdae9cb5c1b5c04",
+      "skillPath": "skills/test-driven-development/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "tool-design": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "348a3a4f566243db3addc0bb2f6518a25ff88a98ee7c3da395d8a250c739e226",
+      "skillPath": "skills/tool-design/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

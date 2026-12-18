@@ -190,13 +190,30 @@ export interface FailedSummary {
   error: string;
 }
 
-export async function resumeReadTurn(id: string, alwaysAllow?: boolean) {
-  return invoke<{ messages: MessageRecord[]; failed_summary: FailedSummary | null }>(
-    "resume_read_turn", { id, alwaysAllow: alwaysAllow ?? null },
+export type InvestigationCard =
+  | { phase: "check"; id: string; source: string; target: string; reason: string }
+  | {
+      phase: "preview";
+      id: string;
+      provider: string;
+      question: string;
+      prediction: string;
+      observation: { source: string; observed_at: number; data: string; clipped: boolean };
+    }
+  | { phase: "finding"; message: string };
+
+export async function resumeReadTurn(id: string, alwaysAllow?: boolean, streamId?: string) {
+  return invoke<{
+    messages: MessageRecord[];
+    failed_summary: FailedSummary | null;
+    investigation: InvestigationCard | null;
+  }>(
+    "resume_read_turn", { id, alwaysAllow: alwaysAllow ?? null, streamId: streamId ?? null },
   );
 }
 
 export interface SendMessagePayload {
+  investigation: InvestigationCard | null;
   failed_summary: FailedSummary | null;
   session_id: string;
   user_message: MessageRecord;
@@ -448,6 +465,10 @@ export async function sendMessage(options: SendMessageOptions): Promise<SendMess
   });
 }
 
+export async function cancelChatGeneration(streamId?: string | null): Promise<boolean> {
+  return invoke<boolean>("cancel_chat_generation", { streamId: streamId ?? null });
+}
+
 export async function resetChatSession(): Promise<ChatHistoryPayload> {
   return invoke<ChatHistoryPayload>("reset_chat_session");
 }
@@ -572,6 +593,10 @@ export async function clearSessionSummary(): Promise<SessionSummaryInfo> {
   return invoke<SessionSummaryInfo>("clear_session_summary");
 }
 
+export async function summarizeSessionNow(): Promise<boolean> {
+  return invoke<boolean>("summarize_session_now");
+}
+
 export async function extractMemoriesNow(): Promise<number> {
   return invoke<number>("extract_memories_now");
 }
@@ -638,4 +663,23 @@ export async function openMainFromPeek(): Promise<void> {
 
 export async function togglePeekQuickAsk(): Promise<void> {
   return invoke<void>("toggle_peek_quick_ask");
+}
+
+type SkillChoice = "save" | "run" | "delete";
+export type SkillCard =
+  | { kind: "list"; entries: { id: string; name: string; steps: string[] }[] }
+  | { kind: "review"; id: string; choice: SkillChoice; name: string; steps: string[]; instruction: string | null; launches: number[]; approved: number[] }
+  | { kind: "result"; lines: string[] };
+
+export type SkillDecision =
+  | { deleteId: string }
+  | { id: string; step: number; selected: boolean }
+  | { id: string; choice: SkillChoice | "cancel" };
+
+export function skillCommand(text: string, streamId: string) {
+  return invoke<SkillCard>("skill_command", { text, streamId });
+}
+
+export function skillDecision(decision: SkillDecision) {
+  return invoke<SkillCard>("skill_decision", { decision });
 }

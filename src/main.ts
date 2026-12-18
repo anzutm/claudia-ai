@@ -1,3 +1,4 @@
+import { skillVerb } from "./components/skills";
 import { createDownloadPanel } from "./components/downloads";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { createApiKeyModal } from "./components/api-key-modal";
@@ -14,6 +15,7 @@ import { applyAmbientTheme } from "./lib/theme-engine";
 import {
   addMemory,
   bootstrapAppState,
+  cancelChatGeneration,
   captureScreenshot,
   clearApiKey,
   clearSessionSummary,
@@ -26,6 +28,7 @@ import {
   getFocusState,
   getProviderSettings,
   getSessionSummary,
+  summarizeSessionNow,
   hideWindow,
   listLocalOllamaModels,
   listMemories,
@@ -36,6 +39,8 @@ import {
   searchMessages,
   resumeReadTurn,
   sendMessage,
+  skillCommand,
+  skillDecision,
   setContextEnabled,
   setApiKey,
   setDynamicTint,
@@ -177,6 +182,11 @@ async function bootstrap(): Promise<void> {
       if (root.querySelector(".modal-backdrop[open]")) return;
       if (root.classList.contains("is-sidebar-open")) {
         closeMobileSidebar();
+        return;
+      }
+      if (isBusy && activeStreamId) {
+        event.preventDefault();
+        handleCancelGeneration();
       }
     }
   });
@@ -265,13 +275,44 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  let cancelledStreamId: string | null = null;
+
+  const handleCancelGeneration = () => {
+    if (!isBusy || !activeStreamId) return;
+    cancelledStreamId = activeStreamId;
+    chatFeedController.showTyping("Stopping");
+    void cancelChatGeneration(activeStreamId).catch(() => {});
+  };
+
   const handleSend = async (payload: ComposerSubmitPayload) => {
     if (isBusy) return;
     sfx.unlock();
     bubbleQueue.flush();
     chatFeedController.clearError();
     lastFailedSubmit = null;
+    cancelledStreamId = null;
     setBusyState(true);
+
+    if (skillVerb(payload.text)) {
+      const streamId = crypto.randomUUID();
+      activeStreamId = streamId;
+      try {
+        if (payload.replyTo || payload.clipboard || payload.screenshot) throw new Error("Use standalone text for skills.");
+        const card = await skillCommand(payload.text, streamId);
+        if (cancelledStreamId !== streamId) chatFeedController.appendSkill(card, skillDecision);
+        else if (card.kind === "review") await skillDecision({ id: card.id, choice: "cancel" });
+      } catch (error) {
+        composerController.setDraft(payload.text);
+        if (cancelledStreamId !== streamId) {
+          chatFeedController.showError(String(error), { canRetry: false, showApiKeyButton: false });
+        }
+      } finally {
+        activeStreamId = null;
+        chatFeedController.hideTyping();
+        setBusyState(false);
+      }
+      return;
+    }
 
     const imageDataUrl = payload.screenshot
       ? `data:${payload.screenshot.mime_type};base64,${payload.screenshot.data_base64}`
@@ -343,10 +384,14 @@ async function bootstrap(): Promise<void> {
         chatFeedController.appendActionCard(response.pending_action);
       }
 
+      if (response.investigation) chatFeedController.appendInvestigation(response.investigation);
+
       if (response.ambient_preview) {
         sidebarController.updateContextPreview(response.ambient_preview);
       }
     } catch (err: unknown) {
+      const wasCancelled = cancelledStreamId === streamId;
+      cancelledStreamId = null;
       activeStreamId = null;
       for (const el of streamedEls) {
         chatFeedController.removeElement(el);
@@ -354,6 +399,13 @@ async function bootstrap(): Promise<void> {
       streamedEls = [];
       chatFeedController.hideTyping();
       chatFeedController.removeElement(pendingEl);
+
+      if (wasCancelled) {
+        lastFailedSubmit = null;
+        composerController.setDraft(payload.text);
+        return;
+      }
+
       lastFailedSubmit = committed ? null : payload;
 
       const message = err instanceof Error ? err.message : String(err);
@@ -550,14 +602,29 @@ async function bootstrap(): Promise<void> {
       apiKeyModalController.open(currentKeyStatus);
     },
     onResumeRead: async (id, alwaysAllow) => {
-      const result = await resumeReadTurn(id, alwaysAllow);
-      if (result.failed_summary) {
-        chatFeedController.appendFailedSummary(result.failed_summary);
-      }
-      for (const message of result.messages) {
-        if (message.session_id !== activeSessionId) continue;
-        chatFeedController.appendMessage(message);
-        if (message.emotion) syncExpression(message.emotion);
+      if (isBusy) throw new Error("Finish the current chat request first.");
+      const streamId = `read-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      activeStreamId = streamId;
+      cancelledStreamId = null;
+      setBusyState(true);
+      try {
+        const result = await resumeReadTurn(id, alwaysAllow, streamId);
+        if (result.investigation) chatFeedController.appendInvestigation(result.investigation);
+        if (result.failed_summary) {
+          chatFeedController.appendFailedSummary(result.failed_summary);
+        }
+        for (const message of result.messages) {
+          if (message.session_id !== activeSessionId) continue;
+          chatFeedController.appendMessage(message);
+          if (message.emotion) syncExpression(message.emotion);
+        }
+      } catch (error: unknown) {
+        if (cancelledStreamId !== streamId) throw error;
+      } finally {
+        activeStreamId = null;
+        cancelledStreamId = null;
+        chatFeedController.hideTyping();
+        setBusyState(false);
       }
     },
     onConfirmAction: confirmLocalAction,
@@ -571,6 +638,9 @@ async function bootstrap(): Promise<void> {
     },
     onSend: (payload) => {
       void handleSend(payload);
+    },
+    onCancel: () => {
+      handleCancelGeneration();
     },
     onAttachClipboard: async () => {
       chatFeedController.clearError();
@@ -624,6 +694,7 @@ async function bootstrap(): Promise<void> {
         settings.active_provider === "openai_compat" || settings.gemini_key_status.has_api_key,
       );
       headerController.setModel(settings.active_model_display);
+      composerController.setTeachingProvider(settings.active_provider, settings.active_provider === "gemini" ? settings.gemini_model : settings.openai_model);
       sidebarController.setModelName(settings.active_model_display);
       chatFeedController.clearError();
     },
@@ -638,6 +709,7 @@ async function bootstrap(): Promise<void> {
     onDeduplicate: () => deduplicateMemories(),
     onGetSummary: () => getSessionSummary(),
     onClearSummary: () => clearSessionSummary(),
+    onSummarizeNow: () => summarizeSessionNow(),
     onExtractNow: () => extractMemoriesNow(),
   });
 
@@ -820,6 +892,7 @@ async function bootstrap(): Promise<void> {
     dynamicTintEnabled = config.appearance.dynamic_tint ?? true;
     headerController.setTint(dynamicTintEnabled);
     headerController.setModel(providerSettings.active_model_display);
+    composerController.setTeachingProvider(providerSettings.active_provider, providerSettings.active_provider === "gemini" ? providerSettings.gemini_model : providerSettings.openai_model);
     sidebarController.setDynamicTintEnabled(dynamicTintEnabled);
     applyFocusSnapshot(focusSnapshot);
     applyResourceGuardSnapshot(guardSnapshot);

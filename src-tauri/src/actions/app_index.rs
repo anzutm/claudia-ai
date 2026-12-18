@@ -35,7 +35,7 @@ fn cache_mutex() -> &'static Mutex<CachedAppIndex> {
     })
 }
 
-fn xdg_application_dirs() -> Vec<PathBuf> {
+pub(crate) fn xdg_application_dirs() -> Vec<PathBuf> {
     let mut dirs_list = Vec::new();
     if let Some(home) = dirs::home_dir() {
         dirs_list.push(home.join(".local/share/applications"));
@@ -171,6 +171,7 @@ fn collect_desktop_files_recursive(
     current_dir: &Path,
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<DesktopAppEntry>,
+    strict: bool,
 ) {
     let Ok(read_dir) = fs::read_dir(current_dir) else {
         return;
@@ -181,7 +182,9 @@ fn collect_desktop_files_recursive(
 
     for path in paths {
         if path.is_dir() {
-            collect_desktop_files_recursive(base_dir, &path, seen_ids, out);
+            if !strict || !path.is_symlink() {
+                collect_desktop_files_recursive(base_dir, &path, seen_ids, out, strict);
+            }
             continue;
         }
         if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
@@ -196,6 +199,13 @@ fn collect_desktop_files_recursive(
             continue;
         }
 
+        // A hidden, invalid or unreadable override must still mask lower-priority apps.
+        if strict {
+            seen_ids.insert(desktop_id.clone());
+            if !path.is_file() {
+                continue;
+            }
+        }
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
@@ -207,11 +217,19 @@ fn collect_desktop_files_recursive(
 }
 
 pub fn scan_xdg_desktop_apps(dirs: &[PathBuf]) -> Vec<DesktopAppEntry> {
+    scan_entries(dirs, false)
+}
+
+pub(crate) fn skill_entries(dirs: &[PathBuf]) -> Vec<DesktopAppEntry> {
+    scan_entries(dirs, true)
+}
+
+fn scan_entries(dirs: &[PathBuf], strict: bool) -> Vec<DesktopAppEntry> {
     let mut seen_ids = HashSet::new();
     let mut entries = Vec::new();
     for dir in dirs {
         if dir.is_dir() {
-            collect_desktop_files_recursive(dir, dir, &mut seen_ids, &mut entries);
+            collect_desktop_files_recursive(dir, dir, &mut seen_ids, &mut entries, strict);
         }
     }
     entries
@@ -262,6 +280,45 @@ fn exact_match<'a>(
         return Err("Multiple apps match. Please specify the desktop ID.".into());
     }
     Ok(candidates.0)
+}
+
+pub(crate) fn launcher_fingerprint(path: &Path) -> Result<String, String> {
+    use gio::glib::{ChecksumType, compute_checksum_for_data};
+    const MISSING: &str = "Launcher unavailable. Check the app and teach the skill again.";
+    let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
+    bytes.push(0);
+    bytes.extend(path.canonicalize().map_err(|_| MISSING)?.as_os_str().as_encoded_bytes());
+    bytes.push(0);
+    bytes.extend(fs::read(path).map_err(|_| MISSING)?);
+    let digest = compute_checksum_for_data(ChecksumType::Sha256, &bytes).ok_or(MISSING)?;
+    Ok(digest.to_string())
+}
+
+// Saved routines must never inherit chat's executable, keyword or fuzzy matches.
+pub(crate) fn exact_skill_app<'a>(
+    name: &str,
+    entries: &'a [DesktopAppEntry],
+    cfg: &ActionsConfig,
+) -> Result<&'a DesktopAppEntry, String> {
+    const INVALID: &str = "Use one exact installed app name or desktop ID, e.g. open Firefox.";
+    if !cfg.enabled || is_blocked_token(name, &cfg.blocked_apps) {
+        return Err("Application launch blocked by settings.".into());
+    }
+    let mut aliases = cfg.app_aliases.iter().filter(|(key, _)| key.trim().eq_ignore_ascii_case(name));
+    let target = aliases.next().map_or(name, |(_, value)| value.trim());
+    if aliases.next().is_some() || target.is_empty() || is_blocked_token(target, &cfg.blocked_apps) {
+        return Err(INVALID.into());
+    }
+    let mut matches = entries.iter().filter(|entry| {
+        entry.name.eq_ignore_ascii_case(target)
+            || entry.desktop_id.eq_ignore_ascii_case(target)
+            || entry.desktop_id.trim_end_matches(".desktop").eq_ignore_ascii_case(target)
+    });
+    let entry = matches.next().ok_or(INVALID)?;
+    if matches.next().is_some() || entry_is_blocked(entry, &cfg.blocked_apps) {
+        return Err("App is ambiguous or blocked. Check its desktop ID and permissions.".into());
+    }
+    Ok(entry)
 }
 
 fn score_entry(entry: &DesktopAppEntry, query_lower: &str) -> u32 {

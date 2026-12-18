@@ -49,7 +49,51 @@ pub(crate) fn compact_fact(text: &str) -> String {
     result
 }
 
+pub fn resolve_memory_aliases(query: &str, aliases: &std::collections::BTreeMap<String, String>) -> String {
+    let words = |text: &str| {
+        text.split(|ch: char| !ch.is_alphanumeric()).filter(|word| !word.is_empty())
+            .map(str::to_lowercase).collect::<Vec<_>>()
+    };
+    let mut terms = words(query);
+    let mut rules = aliases.iter().take(32).filter_map(|(alias, canonical)| {
+        let key = words(alias);
+        let value = words(canonical);
+        (!key.is_empty() && !value.is_empty() && value.len() <= 6).then_some((key, value))
+    }).collect::<Vec<_>>();
+    rules.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+    let mut index = 0;
+    while index < terms.len() {
+        if let Some((key, value)) = rules.iter().find(|(key, _)| terms[index..].starts_with(key)) {
+            terms.splice(index..index + key.len(), value.iter().cloned());
+            index += value.len();
+        } else {
+            index += 1;
+        }
+    }
+    terms.join(" ")
+}
+
 pub fn select_relevant_memories(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MemoryItem>, String> {
+    let limit = limit.min(MAX_PROMPT_MEMORIES);
+    let mut selected = Vec::new();
+    let mut seen = HashSet::new();
+    let scoped = query.replace(" dan ", ";").replace(" and ", ";");
+    for clause in scoped.split([';', '?']).take(4) {
+        for item in rank_memories_for_clause(conn, clause, limit)? {
+            if seen.insert(normalized(&item.content)) {
+                selected.push(item);
+                if selected.len() == limit { return Ok(selected); }
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn rank_memories_for_clause(
     conn: &Connection,
     query: &str,
     limit: usize,
@@ -295,6 +339,25 @@ mod tests {
         assert_eq!(edited.category, "habit");
         assert_eq!(edited.importance, 4);
         assert_ne!(m1.id, "");
+    }
+
+    #[test]
+    fn longer_project_alias_wins_and_word_boundaries_are_preserved() {
+        let aliases = std::collections::BTreeMap::from([
+            ("aw".into(), "Atlas".into()),
+            ("aw web".into(), "Atlas Web".into()),
+        ]);
+        assert_eq!(resolve_memory_aliases("AW Web and awesome", &aliases), "atlas web and awesome");
+    }
+
+    #[test]
+    fn retrieves_distinct_facts_for_both_parts_of_a_question() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let stack = insert_memory(&conn, "project", "Atlas backend runs Rust", 4).unwrap();
+        let drink = insert_memory(&conn, "habit", "Drinks jasmine tea", 3).unwrap();
+        let selected = select_relevant_memories(&conn, "Atlas backend and tea", 4).unwrap();
+        assert_eq!(selected, [stack, drink]);
     }
 
     #[test]

@@ -17,11 +17,19 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;
+        PRAGMA secure_delete = ON;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA busy_timeout = 5000;
         PRAGMA temp_store = MEMORY;
         PRAGMA cache_size = -8000;
+
+        CREATE TABLE IF NOT EXISTS user_skills (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL UNIQUE,
+            schema_version INTEGER NOT NULL,
+            steps_json TEXT NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS sessions (
             id TEXT PRIMARY KEY,
@@ -54,6 +62,25 @@ pub(crate) fn run_migrations(conn: &Connection) -> Result<(), String> {
             updated_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS memory_provenance (
+            memory_id TEXT PRIMARY KEY,
+            source_message_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS memory_versions (
+            memory_id TEXT NOT NULL,
+            superseded_content TEXT NOT NULL,
+            source_message_id TEXT,
+            superseded_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_versions_id ON memory_versions(memory_id);
+        CREATE TABLE IF NOT EXISTS memory_checkpoints (
+            session_id TEXT PRIMARY KEY,
+            processed_through INTEGER NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_memory_cleanup AFTER DELETE ON memories BEGIN
+            DELETE FROM memory_versions WHERE memory_id = old.id;
+            DELETE FROM memory_provenance WHERE memory_id = old.id;
+        END;
         CREATE INDEX IF NOT EXISTS idx_memories_updated
             ON memories (updated_at DESC);
         ",

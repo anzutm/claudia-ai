@@ -15,17 +15,5 @@ pub async fn trigger_proactive_test(
         )
     })?;
 
-    let detail = match trigger {
-        TriggerKind::HighThermalOrRam => {
-            "Simulasi uji coba: suhu CPU terdeteksi 88°C dan pemakaian RAM 91%.".to_string()
-        }
-        TriggerKind::LateNightCare => {
-            "Simulasi uji coba: sudah larut malam dan Anzu masih aktif di depan layar.".to_string()
-        }
-        TriggerKind::GentleCheckin => {
-            "Simulasi uji coba: sudah cukup lama sejak obrolan terakhir.".to_string()
-        }
-    };
-
-    dispatch_proactive_trigger(&app, trigger, detail).await
+    dispatch_proactive_trigger(&app, trigger).await
 }

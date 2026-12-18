@@ -5,16 +5,34 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::error::Error as StdError;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use tokio::time::sleep;
 
 use super::ollama_manager::{MODEL_ACTIVITY, is_local_ollama_url};
 use super::{
-    parse_claudia_reply, shared_llm_client, try_parse_claudia_reply, ClaudiaReply, Emotion,
-    LlmError, LlmProvider, LlmRequest, MessageRole,
+    await_or_cancel, extract_completed_bubbles_from_partial_json, parse_claudia_reply,
+    shared_llm_client, try_parse_claudia_reply, ClaudiaReply, Emotion, LlmError, LlmProvider,
+    LlmRequest, MessageRole, StreamedBubbleChunk,
 };
 
 const MAX_RETRIES: usize = 2;
 const DEFAULT_MAX_TOKENS: u32 = 1024;
+
+// Allow modest runtime overhead above 2 GiB without spending desktop headroom.
+const MAX_MODEL_VRAM_MIB: u64 = 2176;
+const DESKTOP_HEADROOM_MIB: u64 = 512;
+
+fn fits_local_vram(total: u64, used: u64, resident: u64, model_peak: u64) -> bool {
+    (1..=MAX_MODEL_VRAM_MIB).contains(&model_peak)
+        && resident <= model_peak
+        && used.saturating_sub(resident)
+            .saturating_add(model_peak)
+            .saturating_add(DESKTOP_HEADROOM_MIB) <= total.min(4096)
+}
+
+pub(crate) fn local_reply_budget(context_tokens: usize) -> usize {
+    if context_tokens < 3072 { 512 } else { 1024 }
+}
 
 #[derive(Clone, Copy)]
 enum OpenAiOutputMode {
@@ -28,13 +46,7 @@ pub struct OpenAiCompatibleProvider {
     base_url: String,
     model: String,
     api_key: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct StreamedBubbleChunk {
-    pub index: usize,
-    pub content: String,
-    pub emotion: String,
+    local_profile: Option<crate::config::LocalInferenceProfile>,
 }
 
 impl OpenAiCompatibleProvider {
@@ -50,7 +62,96 @@ impl OpenAiCompatibleProvider {
             base_url,
             model,
             api_key,
+            local_profile: None,
         })
+    }
+
+    pub fn with_local_profile(mut self, profile: Option<crate::config::LocalInferenceProfile>) -> Self {
+        self.local_profile = profile;
+        self
+    }
+
+    async fn admit_local_request(&self, payload: &Value) -> Result<(), LlmError> {
+        if !is_local_ollama_url(&self.base_url) {
+            return Ok(());
+        }
+        let error = |reason: &str| LlmError::ProviderError(format!(
+            "Local model '{}' cannot run: {reason} Review its measured 4 GB profile or choose a model in Settings.",
+            self.model,
+        ));
+        let profile = self.local_profile.as_ref().ok_or_else(|| error("no measured profile."))?;
+        if !(2048..=4096).contains(&profile.context_tokens)
+            || !(1..=MAX_MODEL_VRAM_MIB).contains(&profile.peak_model_vram_mib)
+        {
+            return Err(error("the profile must use 2K–4K context and at most 2,176 MiB of model VRAM."));
+        }
+        if !profile.vision && payload["messages"].as_array().is_some_and(|messages| {
+            messages.iter().any(|message| message["content"].is_array())
+        }) {
+            return Err(error("this profile does not qualify for images."));
+        }
+        let fetch = |path: &'static str| async move {
+            self.client.get(format!("http://127.0.0.1:11434/api/{path}"))
+                .timeout(Duration::from_secs(1)).send().await?
+                .error_for_status()?.json::<Value>().await
+        };
+        let (version, tags, running) = tokio::try_join!(fetch("version"), fetch("tags"), fetch("ps"))
+            .map_err(|_| error("cannot read Ollama version, model inventory or residency."))?;
+        let normalized_name = |name: &str| {
+            if name.rsplit('/').next().is_some_and(|last| last.contains(':')) {
+                name.to_owned()
+            } else {
+                format!("{name}:latest")
+            }
+        };
+        if version["version"].as_str() != Some(profile.ollama_version.as_str())
+            || !tags["models"].as_array().is_some_and(|models| models.iter().any(|model| {
+                model["name"].as_str().is_some_and(|name| normalized_name(name) == normalized_name(&self.model))
+                    && model["digest"].as_str() == Some(profile.model_digest.as_str())
+                    && model["details"]["quantization_level"].as_str() == Some(profile.quantization.as_str())
+            }))
+        {
+            return Err(error("model digest, quantization, or Ollama version changed."));
+        }
+        let running = running["models"].as_array().ok_or_else(|| error("Ollama residency is unknown."))?;
+        let mut selected_resident_mib = 0;
+        for entry in running {
+            if entry["digest"].as_str() != Some(profile.model_digest.as_str()) {
+                return Err(error("another model is loaded on the Ollama server."));
+            }
+            if entry["context_length"].as_u64() != Some(profile.context_tokens as u64) {
+                return Err(error("running context differs from the measured profile."));
+            }
+            selected_resident_mib = entry["size_vram"].as_u64()
+                .ok_or_else(|| error("Ollama VRAM usage is unknown."))? / (1024 * 1024);
+            if selected_resident_mib > profile.peak_model_vram_mib {
+                return Err(error("model residency exceeds the measured peak."));
+            }
+        }
+        let mut cmd = tokio::process::Command::new("nvidia-smi");
+        cmd.args(["--query-gpu=memory.total,memory.used,temperature.gpu", "--format=csv,noheader,nounits"])
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(1), cmd.output()).await
+            .map_err(|_| error("VRAM telemetry timed out."))?
+            .map_err(|_| error("VRAM telemetry is unavailable."))?;
+        let memory = String::from_utf8_lossy(&output.stdout);
+        let mut rows = memory.lines();
+        let (total, used, temperature) = rows.next().and_then(|row| {
+            let mut values = row.split(',').map(str::trim);
+            Some((
+                values.next()?.parse::<u64>().ok()?,
+                values.next()?.parse::<u64>().ok()?,
+                values.next()?.parse::<f64>().ok()?,
+            ))
+        }).filter(|_| output.status.success() && rows.next().is_none())
+          .ok_or_else(|| error("VRAM and temperature telemetry requires a single reporting GPU."))?;
+        if !temperature.is_finite() || temperature >= 85.0 {
+            return Err(error("the GPU is too hot to start a request."));
+        }
+        if !fits_local_vram(total, used, selected_resident_mib, profile.peak_model_vram_mib) {
+            return Err(error("insufficient VRAM headroom for the selected profile."));
+        }
+        Ok(())
     }
 
     fn build_payload(&self, request: &LlmRequest, stream: bool, mode: OpenAiOutputMode) -> Value {
@@ -120,6 +221,11 @@ impl OpenAiCompatibleProvider {
             && let Some(obj) = payload.as_object_mut()
         {
             obj.insert("reasoning_effort".to_string(), json!("none"));
+            let context = self.local_profile.as_ref().map_or(4096, |profile| profile.context_tokens);
+            let output = if matches!(mode, OpenAiOutputMode::ClaudiaSchema) {
+                local_reply_budget(context)
+            } else { 512 };
+            obj.insert("max_tokens".into(), json!(output));
             let format = if structured_qwen_chat {
                 Some(json!({
                         "type": "json_schema",
@@ -134,20 +240,10 @@ impl OpenAiCompatibleProvider {
                                     "emotion": {"enum": ["neutral", "happy", "thinking", "smug", "worried", "annoyed"]},
                                     "bubbles": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
                                     "sticker": {"enum": [null, "none", "cheer", "smug", "shy", "sleepy", "thinking", "pat"]},
-                                    "tool_request": {"anyOf": [
-                                        {"type": "null"},
-                                        {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "required": ["action"],
-                                            "properties": {
-                                                "action": {"type": "string"},
-                                                "target": {"type": ["string", "null"]},
-                                                "value": {"type": ["string", "number", "boolean", "null"]},
-                                                "reason": {"type": "string"}
-                                            }
-                                        }
-                                    ]}
+                                    "tool_request": crate::actions::catalog::schema(
+                                        request.system_prompt.contains(crate::actions::catalog::TOOL_SECTION),
+                                        request.system_prompt.contains("- launch_app:") && !request.system_prompt.contains("- web_search:"),
+                                    )
                                 }
                             }
                         }
@@ -165,16 +261,41 @@ impl OpenAiCompatibleProvider {
         payload
     }
 
+    fn check_local_budget(&self, payload: &Value) -> Result<(), LlmError> {
+        if !is_local_ollama_url(&self.base_url) {
+            return Ok(());
+        }
+        fn content_cost(content: &Value) -> usize {
+            if let Some(text) = content.as_str() {
+                return text.len().div_ceil(3);
+            }
+            content.as_array().map_or(0, |parts| parts.iter().map(|part| {
+                if part["type"] == "image_url" { 1024 } else { content_cost(&part["text"]) }
+            }).sum())
+        }
+        let input = payload["messages"].as_array().map_or(0, |messages| {
+            messages.iter().map(|message| 12 + content_cost(&message["content"])).sum::<usize>()
+        });
+        let output = payload["max_tokens"].as_u64().unwrap_or(u64::from(DEFAULT_MAX_TOKENS)) as usize;
+        if input + output + 128 > self.local_profile.as_ref().map_or(4096, |profile| profile.context_tokens) {
+            return Err(LlmError::ProviderError(
+                "The local context budget is full. Shorten the message, quote, or attachment and try again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn generate_with_stream<F>(
         &self,
         request: &LlmRequest,
+        mut cancel: Option<&mut watch::Receiver<bool>>,
         mut on_bubble: F,
     ) -> Result<ClaudiaReply, LlmError>
     where
         F: FnMut(StreamedBubbleChunk) + Send,
     {
         let _activity = if is_local_ollama_url(&self.base_url) {
-            Some(MODEL_ACTIVITY.read().await)
+            Some(await_or_cancel(MODEL_ACTIVITY.lock(), cancel.as_deref_mut()).await?)
         } else {
             None
         };
@@ -192,6 +313,8 @@ impl OpenAiCompatibleProvider {
 
         let endpoint = format!("{}/chat/completions", base);
         let payload = self.build_payload(request, true, OpenAiOutputMode::ClaudiaSchema);
+        self.check_local_budget(&payload)?;
+        await_or_cancel(self.admit_local_request(&payload), cancel.as_deref_mut()).await??;
 
         for attempt in 0..=MAX_RETRIES {
             let started = Instant::now();
@@ -210,7 +333,7 @@ impl OpenAiCompatibleProvider {
                 req_builder = req_builder.bearer_auth(key.trim());
             }
 
-            match req_builder.send().await {
+            match await_or_cancel(req_builder.send(), cancel.as_deref_mut()).await? {
                 Ok(mut resp) => {
                     let status = resp.status();
                     if !status.is_success() {
@@ -219,12 +342,18 @@ impl OpenAiCompatibleProvider {
                             status.as_u16(),
                             started.elapsed().as_millis()
                         );
-                        let body = resp.text().await.unwrap_or_default();
+                        let body = await_or_cancel(resp.text(), cancel.as_deref_mut())
+                            .await?
+                            .unwrap_or_default();
                         let err = map_http_error(status, &body);
                         let is_retryable =
                             matches!(err, LlmError::RateLimited | LlmError::ServiceUnavailable);
                         if is_retryable && attempt < MAX_RETRIES {
-                            sleep(Duration::from_millis(800 * (attempt as u64 + 1))).await;
+                            await_or_cancel(
+                                sleep(Duration::from_millis(800 * (attempt as u64 + 1))),
+                                cancel.as_deref_mut(),
+                            )
+                            .await?;
                             continue;
                         }
                         return Err(err);
@@ -238,10 +367,10 @@ impl OpenAiCompatibleProvider {
                         .unwrap_or(false);
 
                     if !is_sse {
-                        let parsed: ChatCompletionResponse = resp
-                            .json()
-                            .await
-                            .map_err(|err| LlmError::ProviderError(err.to_string()))?;
+                        let parsed: ChatCompletionResponse =
+                            await_or_cancel(resp.json(), cancel.as_deref_mut())
+                                .await?
+                                .map_err(|err| LlmError::ProviderError(err.to_string()))?;
 
                         let choice = parsed.choices.and_then(|mut c| c.drain(..).next());
                         let finish_reason = choice.as_ref().and_then(|c| c.finish_reason.clone());
@@ -264,9 +393,8 @@ impl OpenAiCompatibleProvider {
                     let mut emitted_count = 0usize;
                     let mut stream_done = false;
 
-                    while let Some(chunk) = resp
-                        .chunk()
-                        .await
+                    while let Some(chunk) = await_or_cancel(resp.chunk(), cancel.as_deref_mut())
+                        .await?
                         .map_err(|err| LlmError::Network(err.to_string()))?
                     {
                         line_buf.extend_from_slice(&chunk);
@@ -377,7 +505,8 @@ impl OpenAiCompatibleProvider {
                         ));
                     }
                     if attempt < MAX_RETRIES {
-                        sleep(Duration::from_millis(800)).await;
+                        await_or_cancel(sleep(Duration::from_millis(800)), cancel.as_deref_mut())
+                            .await?;
                         continue;
                     }
                     return Err(LlmError::Network(detail));
@@ -388,13 +517,26 @@ impl OpenAiCompatibleProvider {
         Err(LlmError::ServiceUnavailable)
     }
 
+    pub async fn generate_cancellable(
+        &self,
+        request: &LlmRequest,
+        cancel: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<ClaudiaReply, LlmError> {
+        let output = self
+            .request_completion(request, OpenAiOutputMode::ClaudiaSchema, cancel, MAX_RETRIES)
+            .await?;
+        resolve_completion_reply(&output.text, output.finish_reason.as_deref())
+    }
+
     async fn request_completion(
         &self,
         request: &LlmRequest,
         mode: OpenAiOutputMode,
+        mut cancel: Option<&mut watch::Receiver<bool>>,
+        retries: usize,
     ) -> Result<RawCompletionOutput, LlmError> {
         let _activity = if is_local_ollama_url(&self.base_url) {
-            Some(MODEL_ACTIVITY.read().await)
+            Some(await_or_cancel(MODEL_ACTIVITY.lock(), cancel.as_deref_mut()).await?)
         } else {
             None
         };
@@ -412,15 +554,17 @@ impl OpenAiCompatibleProvider {
 
         let endpoint = format!("{}/chat/completions", base);
         let payload = self.build_payload(request, false, mode);
+        self.check_local_budget(&payload)?;
+        await_or_cancel(self.admit_local_request(&payload), cancel.as_deref_mut()).await??;
 
-        for attempt in 0..=MAX_RETRIES {
+        for attempt in 0..=retries {
             let started = Instant::now();
             eprintln!(
                 "[claudia][openai_compat] sending request to '{}' (model '{}', attempt {}/{})",
                 endpoint,
                 self.model.trim(),
                 attempt + 1,
-                MAX_RETRIES + 1
+                retries + 1
             );
 
             let mut req_builder = self.client.post(&endpoint).json(&payload);
@@ -430,7 +574,7 @@ impl OpenAiCompatibleProvider {
                 req_builder = req_builder.bearer_auth(key.trim());
             }
 
-            match req_builder.send().await {
+            match await_or_cancel(req_builder.send(), cancel.as_deref_mut()).await? {
                 Ok(resp) => {
                     let status = resp.status();
                     eprintln!(
@@ -440,10 +584,10 @@ impl OpenAiCompatibleProvider {
                     );
 
                     if status.is_success() {
-                        let parsed: ChatCompletionResponse = resp
-                            .json()
-                            .await
-                            .map_err(|err| LlmError::ProviderError(err.to_string()))?;
+                        let parsed: ChatCompletionResponse =
+                            await_or_cancel(resp.json(), cancel.as_deref_mut())
+                                .await?
+                                .map_err(|err| LlmError::ProviderError(err.to_string()))?;
 
                         let choice = parsed.choices.and_then(|mut c| c.drain(..).next());
                         let finish_reason = choice.as_ref().and_then(|c| c.finish_reason.clone());
@@ -463,12 +607,18 @@ impl OpenAiCompatibleProvider {
                         });
                     }
 
-                    let body = resp.text().await.unwrap_or_default();
+                    let body = await_or_cancel(resp.text(), cancel.as_deref_mut())
+                        .await?
+                        .unwrap_or_default();
                     let err = map_http_error(status, &body);
                     let is_retryable =
                         matches!(err, LlmError::RateLimited | LlmError::ServiceUnavailable);
-                    if is_retryable && attempt < MAX_RETRIES {
-                        sleep(Duration::from_millis(800 * (attempt as u64 + 1))).await;
+                    if is_retryable && attempt < retries {
+                        await_or_cancel(
+                            sleep(Duration::from_millis(800 * (attempt as u64 + 1))),
+                            cancel.as_deref_mut(),
+                        )
+                        .await?;
                         continue;
                     }
                     return Err(err);
@@ -491,8 +641,9 @@ impl OpenAiCompatibleProvider {
                             "Tidak dapat terhubung ke endpoint lokal. Pastikan server Ollama/OpenAI-compatible sedang berjalan.".to_string(),
                         ));
                     }
-                    if attempt < MAX_RETRIES {
-                        sleep(Duration::from_millis(800)).await;
+                    if attempt < retries {
+                        await_or_cancel(sleep(Duration::from_millis(800)), cancel.as_deref_mut())
+                            .await?;
                         continue;
                     }
                     return Err(LlmError::Network(detail));
@@ -564,152 +715,6 @@ struct ChatCompletionDelta {
     content: Option<String>,
 }
 
-fn scan_json_string_end(bytes: &[u8], open_quote_idx: usize) -> Option<usize> {
-    let mut i = open_quote_idx + 1;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    i
-}
-
-fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
-    let i = skip_ws(bytes, start);
-    if i >= bytes.len() {
-        return None;
-    }
-    match bytes[i] {
-        b'"' => scan_json_string_end(bytes, i).map(|end| end + 1),
-        b'{' | b'[' => {
-            let mut depth = 0i32;
-            let mut idx = i;
-            while idx < bytes.len() {
-                match bytes[idx] {
-                    b'"' => {
-                        idx = scan_json_string_end(bytes, idx)? + 1;
-                    }
-                    b'{' | b'[' => {
-                        depth += 1;
-                        idx += 1;
-                    }
-                    b'}' | b']' => {
-                        depth -= 1;
-                        idx += 1;
-                        if depth == 0 {
-                            return Some(idx);
-                        }
-                    }
-                    _ => idx += 1,
-                }
-            }
-            None
-        }
-        _ => {
-            let mut idx = i;
-            while idx < bytes.len() && !matches!(bytes[idx], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
-                idx += 1;
-            }
-            Some(idx)
-        }
-    }
-}
-
-pub fn extract_completed_bubbles_from_partial_json(raw: &str) -> (Option<String>, Vec<String>) {
-    let Some(obj_start) = raw.find('{') else {
-        return (None, Vec::new());
-    };
-    let slice = &raw[obj_start..];
-    let bytes = slice.as_bytes();
-    let mut i = skip_ws(bytes, 1);
-    let mut emotion: Option<String> = None;
-    let mut bubbles: Vec<String> = Vec::new();
-
-    while i < bytes.len() {
-        i = skip_ws(bytes, i);
-        if i >= bytes.len() || bytes[i] == b'}' {
-            break;
-        }
-        if bytes[i] == b',' {
-            i += 1;
-            continue;
-        }
-        if bytes[i] != b'"' {
-            break;
-        }
-
-        let Some(key_end) = scan_json_string_end(bytes, i) else {
-            break;
-        };
-        let key = serde_json::from_str::<String>(&slice[i..=key_end]).unwrap_or_default();
-        i = skip_ws(bytes, key_end + 1);
-        if i >= bytes.len() || bytes[i] != b':' {
-            break;
-        }
-        i = skip_ws(bytes, i + 1);
-        if i >= bytes.len() {
-            break;
-        }
-
-        if key == "emotion" && bytes[i] == b'"' {
-            let Some(val_end) = scan_json_string_end(bytes, i) else {
-                break;
-            };
-            if let Ok(decoded) = serde_json::from_str::<String>(&slice[i..=val_end]) {
-                emotion = Some(decoded);
-            }
-            i = val_end + 1;
-        } else if key == "bubbles" && bytes[i] == b'[' {
-            i += 1;
-            while i < bytes.len() {
-                i = skip_ws(bytes, i);
-                if i >= bytes.len() {
-                    break;
-                }
-                if bytes[i] == b',' {
-                    i += 1;
-                    continue;
-                }
-                if bytes[i] == b']' {
-                    i += 1;
-                    break;
-                }
-                if bytes[i] != b'"' {
-                    break;
-                }
-                let Some(item_end) = scan_json_string_end(bytes, i) else {
-                    break;
-                };
-                if let Ok(decoded) = serde_json::from_str::<String>(&slice[i..=item_end]) {
-                    bubbles.push(decoded);
-                }
-                i = item_end + 1;
-            }
-        } else {
-            let Some(next_i) = skip_json_value(bytes, i) else {
-                break;
-            };
-            i = next_i;
-        }
-    }
-
-    (emotion, bubbles)
-}
-
 fn format_error_chain(err: &reqwest::Error) -> String {
     let mut parts = vec![err.to_string()];
     let mut current = err.source();
@@ -744,22 +749,27 @@ fn map_http_error(status: StatusCode, body: &str) -> LlmError {
 #[async_trait]
 impl LlmProvider for OpenAiCompatibleProvider {
     async fn generate(&self, request: &LlmRequest) -> Result<ClaudiaReply, LlmError> {
-        let output = self
-            .request_completion(request, OpenAiOutputMode::ClaudiaSchema)
-            .await?;
-        resolve_completion_reply(&output.text, output.finish_reason.as_deref())
+        self.generate_cancellable(request, None).await
+    }
+
+    async fn generate_json_once(&self, request: &LlmRequest, cancel: &mut watch::Receiver<bool>) -> Result<String, LlmError> {
+        let output = self.request_completion(request, OpenAiOutputMode::JsonObject, Some(cancel), 0).await?;
+        if output.finish_reason.as_deref() != Some("stop") {
+            return Err(LlmError::ProviderError("Ollama did not finish the investigation response.".into()));
+        }
+        Ok(output.text)
     }
 
     async fn generate_raw_text(&self, request: &LlmRequest) -> Result<String, LlmError> {
         let output = self
-            .request_completion(request, OpenAiOutputMode::PlainText)
+            .request_completion(request, OpenAiOutputMode::PlainText, None, MAX_RETRIES)
             .await?;
         Ok(output.text)
     }
 
     async fn generate_raw_json(&self, request: &LlmRequest) -> Result<String, LlmError> {
         let output = self
-            .request_completion(request, OpenAiOutputMode::JsonObject)
+            .request_completion(request, OpenAiOutputMode::JsonObject, None, MAX_RETRIES)
             .await?;
         Ok(output.text)
     }
@@ -784,6 +794,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn local_vram_admission_enforces_model_budget_and_desktop_headroom() {
+        assert!(fits_local_vram(4096, 42, 0, 2127));
+        assert!(fits_local_vram(4096, 2137, 1998, 2127));
+        assert!(!fits_local_vram(4096, 42, 0, 2177));
+        assert!(!fits_local_vram(4096, 1458, 0, 2127));
+        assert!(!fits_local_vram(4096, 2168, 2128, 2127));
+        assert!(!fits_local_vram(2500, 42, 0, 2127));
+    }
+
+    #[tokio::test]
+    async fn investigation_cannot_load_an_unqualified_local_model() {
+        let provider = OpenAiCompatibleProvider::new(
+            "http://127.0.0.1:11434/v1".into(), "fixture".into(), None,
+        ).unwrap();
+        let (_stop, mut cancel) = watch::channel(false);
+        let result = provider.generate_json_once(&sample_request(), &mut cancel).await;
+        assert!(matches!(result, Err(LlmError::ProviderError(message)) if message.contains("no measured profile")));
+    }
+
+    #[tokio::test]
+    async fn investigation_requests_once_on_rate_limit_timeout_or_stop() {
+        super::super::tests::check_single_attempt(
+            |url, timeout| {
+                let mut provider = OpenAiCompatibleProvider::new(url, "fixture".into(), None).unwrap();
+                provider.client = Client::builder().timeout(timeout).build().unwrap();
+                provider
+            },
+            |payload| {
+            assert_eq!(payload["stream"], false);
+            assert_eq!(payload["messages"][1]["content"], "Synthetic evidence");
+            assert!(payload.get("tools").is_none());
+            },
+        ).await;
+    }
+
+    #[tokio::test]
+    async fn local_unqualified_model_cannot_open_an_inference_request() {
+        let provider = OpenAiCompatibleProvider::new(
+            "http://127.0.0.1:11434/v1".into(), "manual:3b".into(), None,
+        ).unwrap();
+        let error = provider.generate(&sample_request()).await.unwrap_err();
+        assert!(error.to_user_message().contains("no measured profile"));
+    }
+
+    #[test]
+    fn final_budget_rejects_an_oversize_attachment_even_on_a_different_local_model() {
+        let provider = OpenAiCompatibleProvider::new(
+            "http://127.0.0.1:11434/v1".into(), "manual:3b".into(), None,
+        ).unwrap();
+        let mut request = sample_request();
+        request.messages[0].extra_context = Some("large clipboard ".repeat(1500));
+        let payload = provider.build_payload(&request, true, OpenAiOutputMode::ClaudiaSchema);
+        assert!(provider.check_local_budget(&payload).is_err());
+    }
+
     #[tokio::test]
     async fn interrupted_stream_cannot_commit_a_tool_and_next_turn_recovers() {
         use std::io::{Read, Write};
@@ -805,16 +871,47 @@ mod tests {
         for _ in 0..2 {
             assert!(
                 provider
-                    .generate_with_stream(&sample_request(), |_| {})
+                    .generate_with_stream(&sample_request(), None, |_| {})
                     .await
                     .is_err()
             );
         }
         let reply = provider
-            .generate_with_stream(&sample_request(), |_| {})
+            .generate_with_stream(&sample_request(), None, |_| {})
             .await
             .unwrap();
         assert_eq!(reply.bubbles, ["Hi"]);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancels_in_flight_stream_immediately() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let provider = OpenAiCompatibleProvider::new(url, "test".into(), None).unwrap();
+        let (tx, mut rx) = watch::channel(false);
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let _ = socket.read(&mut buf).unwrap();
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+            );
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            tx.send_replace(true);
+        });
+        let err = provider
+            .generate_with_stream(&sample_request(), Some(&mut rx), |_| {})
+            .await
+            .expect_err("stream should cancel");
+        assert!(matches!(err, LlmError::Cancelled));
+        cancel_task.await.unwrap();
         server.join().unwrap();
     }
 

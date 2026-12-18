@@ -9,6 +9,7 @@ const paths = {
   monitor: "M5 4h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 17v4m-4 0h8",
   plus: "M12 4v16M4 12h16",
   send: "M12 20V4m-7 7 7-7 7 7",
+  stop: "M7.5 7.5h9v9h-9Z",
   reply: "M10 6l-7 6 7 6v-4q8 0 11 5-1-10-11-10Z",
   close: "M6 6l12 12M6 18 18 6",
   expand: "M9 4H4v5M15 4h5v5M4 15v5h5m6 0h5v-5",

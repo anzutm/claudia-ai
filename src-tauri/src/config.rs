@@ -208,6 +208,7 @@ pub struct MemoryConfig {
     pub enabled: bool,
     pub extract_every_n_user_messages: usize,
     pub max_injected_memories: usize,
+    pub aliases: std::collections::BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub enable_rolling_summary: bool,
     #[serde(default = "default_summarize_every_n")]
@@ -222,6 +223,7 @@ impl Default for MemoryConfig {
             enabled: true,
             extract_every_n_user_messages: 6,
             max_injected_memories: 10,
+            aliases: std::collections::BTreeMap::new(),
             enable_rolling_summary: true,
             summarize_every_n_overflow_messages: 18,
             max_summary_chars: 1200,
@@ -234,6 +236,24 @@ impl Default for MemoryConfig {
 pub struct OpenAiCompatConfig {
     pub base_url: String,
     pub model: String,
+    pub local_profile: Option<LocalInferenceProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalInferenceProfile {
+    pub model_digest: String,
+    pub quantization: String,
+    pub ollama_version: String,
+    pub context_tokens: usize,
+    pub peak_model_vram_mib: u64,
+    #[serde(default)]
+    pub vision: bool,
+}
+
+impl OpenAiCompatConfig {
+    pub fn local_context_tokens(&self) -> usize {
+        self.local_profile.as_ref().map_or(4096, |profile| profile.context_tokens.clamp(2048, 4096))
+    }
 }
 
 impl Default for OpenAiCompatConfig {
@@ -241,6 +261,7 @@ impl Default for OpenAiCompatConfig {
         Self {
             base_url: "http://localhost:11434/v1".to_string(),
             model: "qwen2.5:7b".to_string(),
+            local_profile: None,
         }
     }
 }

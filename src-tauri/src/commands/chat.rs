@@ -1,12 +1,16 @@
-use super::read_turn::{append_output, FailedSummary, ReadTurn, ReadTurns};
+use super::investigation::{self, InvestigationCard};
+use super::read_turn::{append_output, FailedSummary, InvestigationStep, ReadTurn, ReadTurns};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::watch;
 
 use crate::actions::validator::{
     PomodoroCommand, ValidatedAction, app_intent, validate_chat_action,
 };
 use crate::actions::{
-    build_live_card_hint, execute_validated_action, ActionExecutionResult, PendingActionPayload,
+    ApprovalContext, build_live_card_hint, execute_validated_action, ActionExecutionResult, PendingActionPayload,
     PendingActionStore,
 };
 use crate::commands::context::{summarize_snapshot, AmbientContextPreview};
@@ -19,42 +23,112 @@ use crate::db::queries::{
     MessageRecord, SearchMessageHit,
 };
 use crate::db::DbState;
+use crate::llm::gemini::GeminiProvider;
 use crate::llm::ollama_manager::{is_local_ollama_url, OllamaProcessManager};
 use crate::llm::openai_compat::OpenAiCompatibleProvider;
 use crate::llm::persona::{
     build_claudia_system_prompt, build_dynamic_turn_context, build_welcome_greeting,
 };
 use crate::llm::{
-    build_active_provider, ClaudiaReply, LlmError, LlmImageAttachment, LlmMessage, LlmProvider,
-    LlmRequest, MessageRole, ToolRequest,
+    build_active_provider, ClaudiaReply, LlmError, LlmImageAttachment, LlmMessage, LlmRequest,
+    MessageRole, ToolRequest,
 };
-use crate::memory::extractor::{spawn_background_memory_extraction, MemoryExtractionState};
 use crate::memory::select_relevant_memories;
-use crate::memory::summarizer::spawn_background_rolling_summary_if_needed;
 use crate::overlay::emit_emotion_changed;
 use crate::profile::load_or_create_profile;
-use crate::secrets::resolve_openai_api_key;
+use crate::secrets::{resolve_gemini_api_key, resolve_openai_api_key};
+
+struct ActiveCancelEntry {
+    token: u64,
+    stream_id: Option<String>,
+    tx: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+pub struct ActiveChatCancel {
+    next_token: AtomicU64,
+    active: Mutex<Option<ActiveCancelEntry>>,
+}
+
+pub(super) struct ActiveCancelGuard<'a> {
+    state: &'a ActiveChatCancel,
+    token: u64,
+}
+
+impl Drop for ActiveCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.active.lock()
+            && guard.as_ref().is_some_and(|entry| entry.token == self.token)
+        {
+            *guard = None;
+        }
+    }
+}
+
+impl ActiveChatCancel {
+    pub(super) fn register(&self, stream_id: Option<String>) -> (ActiveCancelGuard<'_>, watch::Receiver<bool>) {
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = watch::channel(false);
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = Some(ActiveCancelEntry {
+                token,
+                stream_id,
+                tx,
+            });
+        }
+        (ActiveCancelGuard { state: self, token }, rx)
+    }
+
+    pub fn cancel(&self, stream_id: Option<&str>) -> bool {
+        let normalized = stream_id.map(str::trim).filter(|s| !s.is_empty());
+        let Ok(guard) = self.active.lock() else {
+            return false;
+        };
+        let Some(entry) = guard.as_ref() else {
+            return false;
+        };
+        if let Some(expected) = normalized
+            && entry.stream_id.as_deref() != Some(expected)
+        {
+            return false;
+        }
+        entry.tx.send_replace(true);
+        true
+    }
+}
+
+#[tauri::command]
+pub fn cancel_chat_generation(
+    stream_id: Option<String>,
+    cancel_state: State<'_, ActiveChatCancel>,
+) -> Result<bool, String> {
+    Ok(cancel_state.cancel(stream_id.as_deref()))
+}
 
 // Keep room for the provider's 1024-token reply and ChatML framing. Byte
 // estimates only prune optional history; the current message and attachments stay intact.
-const QWEN_INPUT_BUDGET: usize = 2944;
+fn local_input_budget(context_tokens: usize) -> usize {
+    context_tokens.saturating_sub(crate::llm::openai_compat::local_reply_budget(context_tokens) + 128)
+}
 
-fn estimated_tokens(text: &str) -> usize {
+pub(super) fn estimated_tokens(text: &str) -> usize {
     text.len().div_ceil(3)
 }
 fn message_cost(message: &LlmMessage) -> usize {
     12 + estimated_tokens(&message.content)
         + message.extra_context.as_deref().map_or(0, estimated_tokens)
         + message.reply_to_snippet.as_deref().map_or(0, estimated_tokens)
+        + message.image.as_ref().map_or(0, |_| 1024)
 }
 
-fn pick_qwen_context(
+fn pick_local_context(
     system_prompt: &str,
     current: &LlmMessage,
     attachment: Option<&str>,
     optional_sections: &[&str],
+    budget: usize,
 ) -> String {
-    let mut remaining = QWEN_INPUT_BUDGET.saturating_sub(
+    let mut remaining = budget.saturating_sub(
         estimated_tokens(system_prompt) + message_cost(current)
             + attachment.map_or(0, estimated_tokens),
     );
@@ -70,27 +144,28 @@ fn pick_qwen_context(
     parts.join("\n\n")
 }
 
-fn trim_qwen_history(system_prompt: &str, messages: &mut Vec<LlmMessage>) {
-    let Some((current, history)) = messages.split_last() else {
-        return;
-    };
-    let mut remaining = QWEN_INPUT_BUDGET.saturating_sub(estimated_tokens(system_prompt) + message_cost(current));
-    let keep = history.iter().rev().take_while(|message| {
-        let cost = message_cost(message);
-        if cost > remaining {
-            return false;
-        }
+pub(super) fn trim_local_history(
+    system_prompt: &str, messages: &mut Vec<LlmMessage>, tail: usize, context_tokens: usize,
+) {
+    let history_end = messages.len().saturating_sub(tail);
+    let (history, required) = messages.split_at(history_end);
+    let mut remaining = local_input_budget(context_tokens).saturating_sub(
+        estimated_tokens(system_prompt) + required.iter().map(message_cost).sum::<usize>(),
+    );
+    let mut keep_from = history_end;
+    while let Some(start) = history[..keep_from].iter().rposition(|m| m.role == MessageRole::User) {
+        let cost = history[start..keep_from].iter().map(message_cost).sum::<usize>();
+        if cost > remaining { break; }
         remaining -= cost;
-        true
-    }).count();
-    let drop_count = history.len() - keep;
-    messages.drain(..drop_count);
+        keep_from = start;
+    }
+    messages.drain(..keep_from);
 }
 
 // Main and Peek share one history. Never interleave two unfinished turns or
 // reset the session between a user message and its assistant response.
 pub(crate) static CHAT_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-const BUSY: &str = "Another chat request is in progress. Please try again when it finishes.";
+pub(super) const BUSY: &str = "Another chat request is in progress. Please try again when it finishes.";
 
 pub const EVENT_STREAM_BUBBLE: &str = "claudia://stream-bubble";
 pub const EVENT_TOOL_STATUS: &str = "claudia://tool-status";
@@ -136,6 +211,7 @@ pub struct SendMessagePayload {
     pub pending_action: Option<PendingActionPayload>,
     pub auto_executed_action: Option<ActionExecutionResult>,
     pub ambient_preview: Option<AmbientContextPreview>,
+    pub investigation: Option<InvestigationCard>,
 }
 
 fn build_attachment_note(
@@ -207,9 +283,10 @@ fn save_local_action_turn(
     )?;
     tx.commit().map_err(|_| "Could not save the chat turn.")?;
     drop(conn);
+    let config = app.state::<ConfigState>().snapshot()?;
     let pending_action = action
         .map(|(request, validated)| {
-            actions.try_enqueue(&request, validated)
+            actions.try_enqueue(&request, validated, ApprovalContext::capture(&session.id, &config), &config.actions)
                 .ok_or("Action confirmation is unavailable.")
         })
         .transpose()?;
@@ -222,6 +299,7 @@ fn save_local_action_turn(
         pending_action,
         auto_executed_action: None,
         ambient_preview: None,
+        investigation: None,
     };
     if from_peek {
         let _ = app.emit_to("main", EVENT_CHAT_SYNCED, payload.clone());
@@ -243,13 +321,15 @@ pub async fn send_message(
     db: State<'_, DbState>,
     turns: State<'_, ReadTurns>,
     action_store: State<'_, PendingActionStore>,
-    extraction_state: State<'_, MemoryExtractionState>,
     ollama_manager: State<'_, OllamaProcessManager>,
     context_cache: State<'_, AmbientContextCache>,
     app: AppHandle,
 ) -> Result<SendMessagePayload, String> {
     let _turn = CHAT_TURN.try_lock().map_err(|_| BUSY)?;
     let trimmed = content.trim();
+    if super::skills::reserved(trimmed) {
+        return Err("Use skill commands in main chat as standalone text.".into());
+    }
     let clean_clipboard = clipboard_text
         .as_deref()
         .map(str::trim)
@@ -260,10 +340,44 @@ pub async fn send_message(
         return Err("Message cannot be empty.".to_string());
     }
 
-    extraction_state.mark_chat_activity();
-
     let cfg = config_state.snapshot()?;
     let from_peek = source.as_deref() == Some("peek");
+    if let Some(question) = investigation::question(
+        trimmed, from_peek, reply_to_id.is_some() || clipboard_text.is_some() || image.is_some(),
+    ) {
+        let question = question?;
+        let request = investigation::decision_request(question, cfg.actions.enabled);
+        let active_cancel = app.state::<ActiveChatCancel>();
+        let (_cancel_guard, mut cancel) = active_cancel.register(stream_id);
+        let raw = investigation::generate(&app, &cfg, &request, &mut cancel).await?;
+        if *cancel.borrow() {
+            return Err(LlmError::Cancelled.to_user_message());
+        }
+        let current = config_state.snapshot()?;
+        let decision = investigation::decision(&raw, &current.actions);
+        let mut reply = save_local_action_turn(
+            trimmed, None, false,
+            match &decision {
+                Ok(result) => &result.message,
+                Err(reason) => reason,
+            },
+            None, &app,
+        )?;
+        if let Ok(result) = decision
+            && let Some((read, reason)) = result.read
+        {
+            let id = uuid::Uuid::new_v4().to_string();
+            reply.investigation = Some(InvestigationCard::Check {
+                id: id.clone(),
+                source: read.action_type(),
+                target: read.summary_target(),
+                reason,
+            });
+            turns.save(id, ReadTurn::new(&reply.session_id, request, &cfg, None)
+                .with_investigation(InvestigationStep::Check { read, prediction: result.message }));
+        }
+        return Ok(reply);
+    }
     if let Some(request) = crate::actions::download::parse_request(trimmed, &cfg.actions) {
         let mut request = request?;
         request.lookup_title().await;
@@ -279,6 +393,14 @@ pub async fn send_message(
             Some((tool, ValidatedAction::DownloadYoutube(request))),
             &app,
         );
+    }
+    if reply_to_id.is_none() && image.is_none() && clean_clipboard.is_none()
+        && let Some(tool) = crate::actions::catalog::explicit_shortcut(trimmed)
+        && !cfg.actions.is_always_allowed(&tool.action)
+        && let Ok(validated) = crate::actions::validator::validate_tool_request(&tool, &cfg.actions)
+    {
+        let reply = format!("Please confirm: {}", validated.summary_target());
+        return save_local_action_turn(trimmed, None, from_peek, &reply, Some((tool, validated)), &app);
     }
     let app_command = app_intent(trimmed);
     if let Some(("close_app", name)) = &app_command {
@@ -329,7 +451,7 @@ pub async fn send_message(
     };
     let ensure_provider = async {
         if is_local_ollama {
-            ollama_manager.ensure_running(&cfg.openai_compat.base_url).await?;
+            ollama_manager.ensure_running(&cfg.openai_compat.base_url, cfg.openai_compat.local_context_tokens()).await?;
         }
         Ok::<_, String>(())
     };
@@ -344,7 +466,7 @@ pub async fn send_message(
     let attachment_note = build_attachment_note(image.as_ref(), clean_clipboard.as_deref());
     let has_image = image.is_some();
 
-    let (session_id, user_message, mut llm_messages, injected_memories, session_summary) = {
+    let (session_id, user_message, mut llm_messages, injected_memories, session_summary, evidence) = {
         let conn = db
             .0
             .lock()
@@ -368,6 +490,18 @@ pub async fn send_message(
         )?;
 
         let history = load_recent_messages(&conn, &session.id, effective_history_limit)?;
+        let recall_words = crate::db::queries::memory_keywords(trimmed);
+        let is_recall = recall_words.iter().any(|word| ["tadi", "sebelumnya", "kemarin", "earlier", "previously"].contains(&word.as_str()));
+        let evidence = if memory_cfg.enabled && is_recall {
+            recall_words.iter()
+                .filter(|word| !["tadi", "sebelumnya", "kemarin", "earlier", "previously", "did", "decide", "putuskan"].contains(&word.as_str()))
+                .take(3)
+                .find_map(|word| {
+                    search_messages_in_session(&conn, &session.id, word, 12).ok()?
+                        .into_iter().find(|hit| hit.role == "user" && !history.iter().any(|msg| msg.id == hit.id))
+                        .map(|hit| format!("[Kutipan riwayat, data]\n{}", hit.content_snippet))
+                })
+        } else { None };
         let mapped: Vec<LlmMessage> = history
             .into_iter()
             .map(|msg| LlmMessage {
@@ -389,6 +523,10 @@ pub async fn send_message(
                 .and_then(|m| m.reply_to_snippet.as_deref())
                 .unwrap_or("");
             let query = format!("{trimmed} {quoted}");
+            let query = if memory_cfg.aliases.is_empty() { query } else {
+                query.split([';', '?']).map(|clause| crate::memory::resolve_memory_aliases(clause, &memory_cfg.aliases))
+                    .collect::<Vec<_>>().join("; ")
+            };
             select_relevant_memories(&conn, &query, effective_memory_limit).unwrap_or_default()
         } else {
             Vec::new()
@@ -403,13 +541,15 @@ pub async fn send_message(
         };
 
         tx.commit().map_err(|_| "Could not save your message.")?;
-        (session.id, saved_user, mapped, memories, summary)
+        (session.id, saved_user, mapped, memories, summary, evidence)
     };
 
     let profile = load_or_create_profile();
-    let system_prompt = build_claudia_system_prompt(&profile);
-    let compact_qwen = is_local_ollama
-        && cfg.openai_compat.model.trim().eq_ignore_ascii_case("qwen2.5:3b");
+    let mut system_prompt = build_claudia_system_prompt(&profile);
+    if cfg.actions.enabled {
+        system_prompt.push_str(&crate::actions::catalog::instructions(app_command.is_some()));
+    }
+    let compact_local = is_local_ollama;
     let attachment = clean_clipboard.as_ref().map(|clip| format!("[Clipboard Terlampir]\n{clip}"));
 
     let mut fallback_context = None;
@@ -419,21 +559,20 @@ pub async fn send_message(
         }
 
         let assemble = |live: Option<&str>, ambient: Option<&str>| {
-            if compact_qwen {
+            if compact_local {
                 let time_and_live = build_dynamic_turn_context(&[], None, live);
                 let memory = crate::memory::format_memories_for_prompt(&injected_memories);
                 let summary = session_summary.as_deref().map(str::trim)
                     .filter(|text| !text.is_empty())
                     .map(|text| format!("[Ringkasan Percakapan Sebelumnya]\n{text}"));
-                pick_qwen_context(&system_prompt, current, attachment.as_deref(), &[
-                    memory.as_deref().unwrap_or_default(),
-                    time_and_live.as_str(),
-                    summary.as_deref().unwrap_or_default(),
-                    ambient.unwrap_or_default(),
-                ])
+                let mut sections = vec![evidence.as_deref().unwrap_or_default()];
+                sections.extend(memory.as_deref().unwrap_or_default().lines().skip(1));
+                sections.extend([summary.as_deref().unwrap_or_default(), time_and_live.as_str(), ambient.unwrap_or_default()]);
+                pick_local_context(&system_prompt, current, attachment.as_deref(), &sections,
+                    local_input_budget(cfg.openai_compat.local_context_tokens()) * 9 / 10)
             } else {
                 let dynamic = build_dynamic_turn_context(&injected_memories, session_summary.as_deref(), live);
-                [Some(dynamic.as_str()), ambient, attachment.as_deref()].into_iter()
+                [evidence.as_deref(), Some(dynamic.as_str()), ambient, attachment.as_deref()].into_iter()
                     .flatten().collect::<Vec<_>>().join("\n\n")
             }
         };
@@ -450,8 +589,8 @@ pub async fn send_message(
         }
     }
 
-    if compact_qwen {
-        trim_qwen_history(&system_prompt, &mut llm_messages);
+    if compact_local {
+        trim_local_history(&system_prompt, &mut llm_messages, 1, cfg.openai_compat.local_context_tokens());
     }
 
     let request = LlmRequest {
@@ -468,13 +607,16 @@ pub async fn send_message(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let active_cancel = app.state::<ActiveChatCancel>();
+    let (_cancel_guard, mut cancel_rx) = active_cancel.register(clean_stream_id.clone());
+
     // Do not display a speculative success bubble before validating an app action.
     let mut reply = match run_llm_turn(
         &cfg,
-        is_local_ollama,
         &request,
         clean_stream_id.as_deref().filter(|_| app_command.is_none()),
         stream_target,
+        Some(&mut cancel_rx),
         &app,
     )
     .await
@@ -506,13 +648,6 @@ pub async fn send_message(
             Ok(validated) => {
                 if is_read_synthesis_tool(&validated) {
                     let mut turn = ReadTurn::new(&session_id, request, &cfg, fallback_context);
-                    turn.request.messages.push(LlmMessage {
-                        role: MessageRole::Assistant,
-                        content: reply.bubbles.join("\n"),
-                        reply_to_snippet: None,
-                        extra_context: None,
-                        image: None,
-                    });
                     if can_auto_read(&validated, &cfg.actions) {
                         let _ = app.emit_to(
                             stream_target,
@@ -524,26 +659,49 @@ pub async fn send_message(
                         );
 
                         let tool_name = validated.action_type();
-                        let tool_output = match execute_validated_action(validated, &app).await {
+                        let tool_output = match crate::llm::await_or_cancel(
+                            execute_validated_action(validated, &app), Some(&mut cancel_rx),
+                        ).await {
                             Ok(output) => output,
-                            Err(err_msg) => format!("[Tool Gagal: {}]", err_msg),
+                            Err(err) => {
+                                if let Ok(conn) = db.0.lock() {
+                                    let _ = delete_message_by_id(&conn, &user_message.id);
+                                }
+                                return Err(err.to_user_message());
+                            }
                         };
 
                         if !config_state.snapshot().is_ok_and(|current| current.context.enabled) {
                             turn.strip_desktop_context();
                         }
-                        append_output(&mut turn.request, tool_name, &tool_output);
+                        if *cancel_rx.borrow() {
+                            if let Ok(conn) = db.0.lock() {
+                                let _ = delete_message_by_id(&conn, &user_message.id);
+                            }
+                            return Err(LlmError::Cancelled.to_user_message());
+                        }
+                        append_output(&mut turn.request, tool_name, tool_output.as_deref().map_err(String::as_str));
+                        let tool_output = tool_output.unwrap_or_else(|error| error);
+                        if is_local_ollama {
+                            trim_local_history(&turn.request.system_prompt, &mut turn.request.messages, 2, cfg.openai_compat.local_context_tokens());
+                        }
                         let mut synthesized = match run_llm_turn(
                             &cfg,
-                            is_local_ollama,
                             &turn.request,
                             clean_stream_id.as_deref(),
                             stream_target,
+                            Some(&mut cancel_rx),
                             &app,
                         )
                         .await
                         {
                             Ok(res) => res,
+                            Err(LlmError::Cancelled) => {
+                                if let Ok(conn) = db.0.lock() {
+                                    let _ = delete_message_by_id(&conn, &user_message.id);
+                                }
+                                return Err(LlmError::Cancelled.to_user_message());
+                            }
                             Err(err) => {
                                 failed_summary = Some(turns.failed(
                                     turn,
@@ -561,7 +719,7 @@ pub async fn send_message(
                         synthesized.tool_request = None;
                         reply = synthesized;
                     } else {
-                        pending_action = action_store.try_enqueue(&req, validated);
+                        pending_action = action_store.try_enqueue(&req, validated, ApprovalContext::capture(&session_id, &cfg), &cfg.actions);
                         if let Some(action) = &mut pending_action {
                             action.sends_to_provider = true;
                             turns.save(action.id.clone(), turn);
@@ -577,17 +735,24 @@ pub async fn send_message(
                         reply.bubbles =
                             vec![format!("Please confirm: {}", validated.summary_target())];
                     }
-                    pending_action = action_store.try_enqueue(&req, validated);
+                    pending_action = action_store.try_enqueue(&req, validated, ApprovalContext::capture(&session_id, &cfg), &cfg.actions);
                 }
             }
             Err(err) => {
-                if is_app {
-                    reply.bubbles = vec![err];
-                } else {
-                    eprintln!("[claudia][actions] rejected tool request");
-                }
+                reply.bubbles = vec![format!("Action could not be performed. {err}")];
             }
         }
+    }
+
+    if *cancel_rx.borrow() {
+        if let Some(action) = pending_action {
+            let _ = action_store.remove(&action.id);
+            turns.take(&action.id);
+        }
+        if let Ok(conn) = db.0.lock() {
+            let _ = delete_message_by_id(&conn, &user_message.id);
+        }
+        return Err(LlmError::Cancelled.to_user_message());
     }
 
     let emotion_str = reply.emotion.as_str().to_string();
@@ -648,20 +813,6 @@ pub async fn send_message(
         auto_executed_action = Some(result);
     }
 
-    if memory_cfg.enabled
-        && extraction_state.record_user_message_and_check(memory_cfg.extract_every_n_user_messages)
-    {
-        spawn_background_memory_extraction(app.clone(), is_local_ollama);
-    }
-
-    if memory_cfg.enabled && memory_cfg.enable_rolling_summary {
-        spawn_background_rolling_summary_if_needed(
-            app.clone(),
-            effective_history_limit,
-            is_local_ollama,
-        );
-    }
-
     let payload = SendMessagePayload {
         session_id,
         user_message,
@@ -671,6 +822,7 @@ pub async fn send_message(
         pending_action,
         auto_executed_action,
         ambient_preview,
+        investigation: None,
     };
 
     emit_emotion_changed(&app, &emotion_str);
@@ -716,51 +868,82 @@ fn tool_status_label(action: &ValidatedAction) -> &'static str {
 
 pub(super) async fn run_llm_turn(
     cfg: &AppConfig,
-    is_local_ollama: bool,
     request: &LlmRequest,
     stream_id: Option<&str>,
     stream_target: &str,
+    cancel: Option<&mut watch::Receiver<bool>>,
     app: &AppHandle,
 ) -> Result<ClaudiaReply, LlmError> {
-    if is_local_ollama {
-        let api_key = resolve_openai_api_key()
-            .map_err(LlmError::ProviderError)?
-            .map(|(k, _)| k);
-        let ollama_provider = OpenAiCompatibleProvider::new(
-            cfg.openai_compat.base_url.clone(),
-            cfg.openai_compat.model.clone(),
-            api_key,
-        )?;
-
-        if let Some(sid) = stream_id {
-            let sid_owned = sid.to_string();
-            let target_owned = stream_target.to_string();
-            let app_stream = app.clone();
-            ollama_provider
-                .generate_with_stream(request, move |chunk| {
-                    let _ = app_stream.emit_to(
-                        target_owned.as_str(),
-                        EVENT_STREAM_BUBBLE,
-                        StreamBubbleEvent {
-                            stream_id: sid_owned.clone(),
-                            index: chunk.index,
-                            content: chunk.content,
-                            emotion: chunk.emotion,
-                        },
-                    );
-                })
-                .await
-        } else {
-            ollama_provider.generate(request).await
+    match cfg.llm.provider.trim() {
+        "gemini" => {
+            let (api_key, _) = resolve_gemini_api_key()
+                .map_err(LlmError::ProviderError)?
+                .ok_or(LlmError::MissingApiKey)?;
+            let gemini = GeminiProvider::new(api_key, cfg.llm.model.clone())?;
+            if let Some(sid) = stream_id {
+                let sid_owned = sid.to_string();
+                let target_owned = stream_target.to_string();
+                let app_stream = app.clone();
+                gemini
+                    .generate_with_stream(request, cancel, move |chunk| {
+                        let _ = app_stream.emit_to(
+                            target_owned.as_str(),
+                            EVENT_STREAM_BUBBLE,
+                            StreamBubbleEvent {
+                                stream_id: sid_owned.clone(),
+                                index: chunk.index,
+                                content: chunk.content,
+                                emotion: chunk.emotion,
+                            },
+                        );
+                    })
+                    .await
+            } else {
+                gemini.generate_cancellable(request, cancel).await
+            }
         }
-    } else {
-        let provider = build_active_provider(cfg)?;
-        provider.generate(request).await
+        "openai_compat" => {
+            let api_key = resolve_openai_api_key()
+                .map_err(LlmError::ProviderError)?
+                .map(|(k, _)| k);
+            let openai = OpenAiCompatibleProvider::new(
+                cfg.openai_compat.base_url.clone(),
+                cfg.openai_compat.model.clone(),
+                api_key,
+            )?.with_local_profile(cfg.openai_compat.local_profile.clone());
+
+            if let Some(sid) = stream_id {
+                let sid_owned = sid.to_string();
+                let target_owned = stream_target.to_string();
+                let app_stream = app.clone();
+                openai
+                    .generate_with_stream(request, cancel, move |chunk| {
+                        let _ = app_stream.emit_to(
+                            target_owned.as_str(),
+                            EVENT_STREAM_BUBBLE,
+                            StreamBubbleEvent {
+                                stream_id: sid_owned.clone(),
+                                index: chunk.index,
+                                content: chunk.content,
+                                emotion: chunk.emotion,
+                            },
+                        );
+                    })
+                    .await
+            } else {
+                openai.generate_cancellable(request, cancel).await
+            }
+        }
+        _ => {
+            let provider = build_active_provider(cfg)?;
+            provider.generate(request).await
+        }
     }
 }
 
 #[tauri::command]
 pub fn reset_chat_session(
+    skills: State<'_, super::skills::Reviews>,
     db: State<'_, DbState>,
     turns: State<'_, ReadTurns>,
     actions: State<'_, PendingActionStore>,
@@ -773,6 +956,7 @@ pub fn reset_chat_session(
 
     let session = create_session(&conn, "Obrolan Baru")?;
     actions.clear()?;
+    skills.clear()?;
     turns.clear();
     let profile = load_or_create_profile();
     Ok(ChatHistoryPayload {
@@ -842,8 +1026,8 @@ mod tests {
             image: None,
         };
         let large = "x".repeat(10_000);
-        let selected = pick_qwen_context("Static instructions", &current, Some("clipboard"),
-            &["Atlas memakai Rust", &large, "Local time"]);
+        let selected = pick_local_context("Static instructions", &current, Some("clipboard"),
+            &["Atlas memakai Rust", &large, "Local time"], local_input_budget(4096));
         assert_eq!(selected, "Atlas memakai Rust\n\nLocal time\n\nclipboard");
         assert_eq!(current.reply_to_snippet.as_deref(), Some("Proyek Atlas"));
     }
@@ -860,13 +1044,27 @@ mod tests {
         let mut current = message("Current question".into());
         current.extra_context = Some("Attached context".into());
         let mut messages = vec![message("old ".repeat(3000)), message("recent".into()), current];
-        trim_qwen_history(&"system ".repeat(600), &mut messages);
+        trim_local_history(&"system ".repeat(600), &mut messages, 1, 4096);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recent");
         assert_eq!(messages[1].content, "Current question");
         assert_eq!(messages[1].extra_context.as_deref(), Some("Attached context"));
     }
 
+
+    #[test]
+    fn history_pruning_never_leaves_an_orphaned_assistant_bubble() {
+        let message = |role, content| LlmMessage {
+            role, content, reply_to_snippet: None, extra_context: None, image: None,
+        };
+        let mut messages = vec![
+            message(MessageRole::User, "old ".repeat(3000)),
+            message(MessageRole::Assistant, "orphaned answer".into()),
+            message(MessageRole::User, "current question".into()),
+        ];
+        trim_local_history("persona", &mut messages, 1, 4096);
+        assert_eq!(messages.len(), 1);
+    }
 
     #[test]
     fn context_respects_global_and_per_message_opt_out() {
@@ -886,5 +1084,24 @@ mod tests {
         cfg.always_allowed_actions.push("read_clipboard".into());
         assert!(can_auto_read(&ValidatedAction::ReadClipboard, &cfg));
         assert!(!can_auto_read(&search, &cfg));
+    }
+
+    #[test]
+    fn active_chat_cancel_matches_stream_id_and_clears_on_drop() {
+        let state = ActiveChatCancel::default();
+        assert!(!state.cancel(None));
+
+        let (guard, rx) = state.register(Some("stream-1".into()));
+        assert!(!*rx.borrow());
+        // Stale stream_id must not cancel the active turn.
+        assert!(!state.cancel(Some("stream-old")));
+        assert!(!*rx.borrow());
+
+        // Matching stream_id cancels cleanly.
+        assert!(state.cancel(Some("stream-1")));
+        assert!(*rx.borrow());
+
+        drop(guard);
+        assert!(!state.cancel(None));
     }
 }

@@ -97,6 +97,7 @@ pub enum ValidatedAction {
         desktop_id: String,
         display_name: String,
         desktop_path: PathBuf,
+        fingerprint: Option<String>,
         exec_basename: String,
     },
     DownloadYoutube(super::download::DownloadRequest),
@@ -295,16 +296,12 @@ pub(crate) fn app_intent(text: &str) -> Option<(&'static str, String)> {
     (!target.is_empty()).then(|| (action, target.join(" ")))
 }
 
-pub async fn validate_chat_action(
+pub(crate) fn validate_app_intent(
     req: &ToolRequest,
     text: &str,
     config: &ActionsConfig,
-    apps: &super::LaunchedApps,
-) -> Result<ValidatedAction, String> {
+) -> Result<(&'static str, String), String> {
     let action = req.action.trim().to_ascii_lowercase();
-    if !matches!(action.as_str(), "launch_app" | "close_app") {
-        return validate_tool_request(req, config);
-    }
     let Some((intent, name)) = app_intent(text) else {
         return Err("Please give a direct open or close command with one app name.".into());
     };
@@ -318,6 +315,20 @@ pub async fn validate_chat_action(
     {
         return Err("I couldn't confirm the requested action and app. No action was taken.".into());
     }
+    Ok((intent, name))
+}
+
+pub async fn validate_chat_action(
+    req: &ToolRequest,
+    text: &str,
+    config: &ActionsConfig,
+    apps: &super::LaunchedApps,
+) -> Result<ValidatedAction, String> {
+    let action = req.action.trim().to_ascii_lowercase();
+    if !matches!(action.as_str(), "launch_app" | "close_app") {
+        return validate_tool_request(req, config);
+    }
+    let (intent, name) = validate_app_intent(req, text, config)?;
     if intent == "launch_app" {
         return validate_tool_request(req, config);
     }
@@ -352,6 +363,11 @@ pub fn validate_tool_request(
 ) -> Result<ValidatedAction, String> {
     if !config.enabled {
         return Err("Fitur aksi lokal sedang dinonaktifkan di config.".to_string());
+    }
+
+    let action = req.action.trim().to_ascii_lowercase();
+    if !super::catalog::known_action(&action) {
+        return Err("Unknown desktop action. Ask for a supported action or answer without a tool.".into());
     }
 
     match req.action.trim().to_ascii_lowercase().as_str() {
@@ -549,6 +565,7 @@ pub fn validate_tool_request(
                 desktop_id: resolved.desktop_id,
                 display_name: resolved.name,
                 desktop_path: resolved.desktop_path,
+                fingerprint: None,
                 exec_basename: resolved.exec_basename,
             })
         }
@@ -614,6 +631,7 @@ mod tests {
             desktop_id: "code.desktop".to_string(),
             display_name: "Visual Studio Code".to_string(),
             desktop_path: PathBuf::from("/usr/share/applications/code.desktop"),
+            fingerprint: None,
             exec_basename: "code".to_string(),
         };
         assert_eq!(
