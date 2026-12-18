@@ -9,6 +9,7 @@ Dokumen ini adalah panduan kerja resmi untuk seluruh pengembangan proyek desktop
 - **Nama Aplikasi:** Claudia (`com.anzu.claudia`)
 - **Stack:** Tauri v2 + Rust (backend) + Vanilla TypeScript + Vite (frontend)
 - **Target Utama:** Linux Desktop (Wayland-first, tetap kompatibel dengan X11)
+- **Provider AI:** Claudia mendukung Ollama untuk inferensi lokal dan Google Gemini API untuk inferensi jarak jauh. Pengguna memilih provider dan model di Settings. Claudia tidak berpindah provider atau model secara otomatis.
 - **Mode Pengembangan:** Dijalankan **live** selama pengembangan (`npm run dev:linux` / `tauri dev`). **Tidak ada packaging distro** (`.deb`, `.rpm`, AppImage, Flatpak, AUR) dalam workflow pengembangan saat ini.
 - **Prinsip Arsitektur:**
   - **Rust backend tipis & modular:** Fokus pada integrasi OS (window, tray, config, SQLite, system context, IPC commands), dipisah per domain di `src-tauri/src/` (`config.rs`, `tray.rs`, `commands/`, dst.).
@@ -17,7 +18,7 @@ Dokumen ini adalah panduan kerja resmi untuk seluruh pengembangan proyek desktop
 
 ---
 
-## 2. Milestone M0–M11
+## 2. Milestone M0–M15
 
 - **M0 — Foundation.** Overlay, system tray, close-to-tray, dan konfigurasi lokal.
 - **M1 — Chat Engine.** Persona, Gemini, riwayat SQLite, quote reply, dan multi-bubble.
@@ -33,8 +34,15 @@ Dokumen ini adalah panduan kerja resmi untuk seluruh pengembangan proyek desktop
 - **M9 — Live Desktop Integration.** Status dan kontrol langsung Lucid serta media dari chat dan Peek.
 - **M10 — Smart Memory.** Ranking berbasis FTS5, konsolidasi fakta, dan batas konteks memori. System prompt persona tetap statis.
 - **M11 — YouTube Downloads & Native Lifecycle.** Pengunduhan MP4 YouTube terverifikasi (`yt-dlp` + `ffprobe` hingga 4K dengan pembatalan & panel Downloads) serta `close_app` tervalidasi pada jendela native Hyprland yang diluncurkan Claudia.
+- **M12 — Gemini Streaming & Generation Cancellation.** Streaming SSE multi-bubble untuk Gemini (`:streamGenerateContent?alt=sse`, filter `thought: true`), pembatalan generasi kooperatif lintas provider (`cancel_chat_generation`), dan tombol **Stop** di main composer serta Quick Ask Peek.
 
-Gunakan [rencana milestone](docs/) untuk scope historis dan [checklist M0–M11](docs/testing-checklist.md) untuk verifikasi saat ini.
+- **M13 — Intelligence & Inference Reliability.** Pengendalian inferensi Ollama sesuai kapasitas perangkat, pemilihan model manual, anggaran konteks, cakupan ringkasan, recall SQLite, dan keandalan tool. [Rencana dan hasil M13](docs/m13-intelligence-reliability-plan.md) mencatat pekerjaan yang sudah selesai dan keterbatasan hasil uji.
+
+- **[M14 — Intelligent Investigation](docs/m14-intelligent-investigation-plan.md) (selesai).** Di chat utama, `/investigate` dapat mengusulkan satu pembacaan status Lucid atau pencarian web publik. **Allow once** mengizinkan satu pemeriksaan. Hasil baru dikirim ke model pilihan pengguna jika pengguna memilih **Analyze**. Investigasi tidak menjalankan aksi tulis.
+- **[M15 — Teach Me Once](docs/m15-teach-me-once-plan.md) (selesai, termasuk perluasan empat langkah).** `/teach` menyusun 1–4 langkah tetap dan berurutan dari peluncuran aplikasi, Focus Mode, timer atau Pomodoro. **Save skill** menyimpan rutinitas lokal tanpa eksekusi. `/skills` dan `/run` tetap berfungsi offline tanpa inferensi.
+  - Cocokkan aplikasi secara persis dengan entri desktop lokal. Periksa ulang peluncur dan izin sebelum eksekusi. Setiap kali menjalankan rutinitas, minta **Open once** untuk setiap aplikasi, lalu **Run once** untuk seluruh rutinitas. Perpindahan workspace Hyprland tetap ditunda.
+
+Gunakan [rencana milestone](docs/) untuk scope tiap tahap dan [checklist M0–M15](docs/testing-checklist.md) untuk pengujian ulang.
 
 ---
 
@@ -64,6 +72,7 @@ Gunakan [rencana milestone](docs/) untuk scope historis dan [checklist M0–M11]
 - **Prinsip Least Privilege (Tauri v2):**
   - Hanya deklarasikan permission yang benar-benar diperlukan pada `src-tauri/capabilities/*.json`.
   - Aksi sistem write memerlukan konfirmasi eksplisit atau izin yang disimpan pengguna untuk tipe aksi tersebut. Clipboard tetap memiliki persetujuan tersendiri.
+- **Privasi lintas provider:** Riwayat, memori, dan ringkasan dikelola di SQLite lokal. Saat pengguna memilih Gemini, kirim hanya data yang diperlukan untuk permintaan yang diminta, sesuai pengaturan konteks dan persetujuan untuk sumber seperti clipboard dan screenshot. Jangan mengalihkan prompt, lampiran, atau hasil tool dari Ollama ke Gemini secara otomatis.
 - **Standar Kode:**
   - TypeScript wajib memenuhi `strict: true` tanpa `any` yang tidak perlu.
   - Rust wajib bersih dari warning yang tidak beralasan, menghindari `.unwrap()` pada path runtime yang bisa gagal (gunakan `Result` dan error message yang jelas).
@@ -85,3 +94,15 @@ Gunakan [rencana milestone](docs/) untuk scope historis dan [checklist M0–M11]
   - Eksekusi kode **hanya boleh** dilakukan setelah dokumen rencana milestone terkait selesai direview/disetujui.
   - Setiap implementasi hanya boleh menyentuh item yang termasuk dalam scope milestone aktif. Jangan menambahkan fitur milestone berikutnya lebih awal (*no scope creep*).
 - **Verifikasi Sebelum Selesai:** Setiap milestone baru dianggap selesai jika semua item dalam daftar verifikasi pada dokumen rencananya telah dipenuhi dan dilaporkan dengan jelas.
+
+---
+
+## 6. Efficient Intelligence over Maximum Intelligence
+
+Batas berikut wajib untuk desain dan perubahan AI Claudia. Prioritaskan laptop yang tetap dingin dan responsif selama penggunaan sehari-hari.
+
+- **Ollama lokal:** Targetkan sekitar 2 GB VRAM untuk AI. Sisakan ruang untuk Hyprland dan aplikasi lain serta jangan sengaja memenuhi VRAM 4 GB. Gunakan konteks 4.096 token (4K) sebagai default dan satu slot inferensi lokal. Untuk mempertimbangkan konteks yang lebih besar, buktikan manfaatnya pada tugas pengguna dan ukur penggunaan model, total VRAM perangkat, serta suhu.
+- **Google Gemini API:** Gunakan batas konteks dan kemampuan model API yang dipilih pengguna. Anggaran VRAM, pemeriksaan termal GPU, batas 4K, dan slot inferensi Ollama mengatur penggunaan perangkat lokal. Untuk Gemini, kelola ukuran prompt, jumlah panggilan, latensi, biaya, dan kuota API sesuai kebutuhan tugas. Aturan giliran chat bersama tetap berlaku.
+- **Pemicu inferensi:** Jalankan inferensi saat pengguna memintanya. Saat idle, jangan mulai inferensi latar melalui provider mana pun. Peringkasan dan ekstraksi memori berjalan atas permintaan. Notifikasi proaktif memakai template lokal.
+- **Pemilihan model:** Pengguna memilih provider dan model secara manual. Terima keterbatasan wajar Qwen 2.5 3B untuk tugas lokal.
+- **Syarat perubahan:** Setiap peningkatan harus menunjukkan manfaat nyata bagi pengguna dan sepadan dengan biaya VRAM, suhu, latensi, dan jumlah panggilan model. Hindari optimasi, kompleksitas, dan panggilan model tambahan yang tidak memenuhi syarat itu. Akurasi yang sudah cukup untuk tugas pengguna tidak perlu dikejar lebih jauh.
